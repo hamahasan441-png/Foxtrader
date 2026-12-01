@@ -129,7 +129,7 @@ export function applyAsiaSweep(tape: Tape): Tape {
     rr2: RR,
     rr3: RR,
     checklist: [
-      { label: "Asia range from closed 00:00–07:00 UTC bars", ok: true },
+      { label: "Asia range from a complete 00:00–07:00 UTC session", ok: true },
       { label: up ? "London/NY swept the Asia low and closed back inside" : "London/NY swept the Asia high and closed back inside", ok: true },
       { label: "Reclaim body is large enough versus ATR", ok: true },
       { label: "One signal on this side for the UTC day", ok: true },
@@ -207,46 +207,55 @@ function asiaBefore(bars: Candle[], i: number): Asia | null {
   const day = utcDay(bars[i].time);
   let high = -Infinity;
   let low = Infinity;
-  let count = 0;
   let from = bars[i].time;
+  const hours = new Set<number>();
   for (let j = i - 1; j >= 0; j -= 1) {
     const bar = bars[j];
     if (utcDay(bar.time) !== day) break;
-    if (utcHour(bar.time) >= 7) continue;
+    const hour = utcHour(bar.time);
+    if (hour >= 7) continue;
     high = Math.max(high, bar.high);
     low = Math.min(low, bar.low);
     from = bar.time;
-    count += 1;
+    hours.add(hour);
   }
-  if (count < 4 || !(high > low)) return null;
-  return { high, low, from };
+  return completeAsia(high, low, from, hours);
 }
 
 function asiaOfDay(bars: Candle[], day: string): Asia | null {
   let high = -Infinity;
   let low = Infinity;
-  let count = 0;
   let from = 0;
+  const hours = new Set<number>();
   for (const bar of bars) {
     if (utcDay(bar.time) !== day || utcHour(bar.time) >= 7) continue;
-    if (count === 0) from = bar.time;
+    const hour = utcHour(bar.time);
+    if (!hours.size) from = bar.time;
     high = Math.max(high, bar.high);
     low = Math.min(low, bar.low);
-    count += 1;
+    hours.add(hour);
   }
-  if (count < 4 || !(high > low)) return null;
+  return completeAsia(high, low, from, hours);
+}
+
+function completeAsia(high: number, low: number, from: number, hours: Set<number>): Asia | null {
+  if (!(high > low)) return null;
+  for (let hour = 0; hour <= 6; hour += 1) {
+    if (!hours.has(hour)) return null;
+  }
   return { high, low, from };
 }
 
 function classify(bar: Candle, asia: Asia, atr: number, pip: number): Hit | null {
   if (asia.high - asia.low < pip * 4) return null;
-  const buf = BUFFER_PIPS * pip;
+  const pierce = Math.max(BUFFER_PIPS * pip, atr * 0.15);
   const body = Math.abs(bar.close - bar.open);
   if (!(atr > 0) || body < MIN_BODY_ATR * atr) return null;
-  if (bar.high > asia.high + buf && bar.close < asia.high && bar.close < bar.open) {
+  if (!(bar.close < asia.high && bar.close > asia.low)) return null;
+  if (bar.high > asia.high + pierce && bar.close < bar.open) {
     return { side: "short", extreme: bar.high, swept: asia.high };
   }
-  if (bar.low < asia.low - buf && bar.close > asia.low && bar.close > bar.open) {
+  if (bar.low < asia.low - pierce && bar.close > bar.open) {
     return { side: "long", extreme: bar.low, swept: asia.low };
   }
   return null;
