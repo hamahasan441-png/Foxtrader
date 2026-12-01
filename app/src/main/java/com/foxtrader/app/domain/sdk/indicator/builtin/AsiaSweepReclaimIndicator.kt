@@ -14,10 +14,11 @@ import kotlin.math.min
 /**
  * Asia Sweep Reclaim.
  *
- * The Asia range is the high and low of closed bars from 00:00 to 07:00 UTC.
- * A marker prints only on a closed London or New York bar (07:00–16:00 UTC)
- * that wicks through that range and closes back inside. One signal per side
- * per UTC day. The marker price does not change after that bar has closed.
+ * The Asia range is locked only when every hour from 00:00 through 06:00 UTC
+ * is present in closed bars. A marker prints on a closed London or New York
+ * bar that wicks through that range by at least the buffer or 15% of ATR and
+ * closes back inside the box. One signal per side per UTC day. The marker
+ * price does not change after that bar has closed.
  */
 class AsiaSweepReclaimIndicator : Indicator {
     override val id = "asia_sweep_reclaim"
@@ -25,7 +26,7 @@ class AsiaSweepReclaimIndicator : Indicator {
     override val description =
         "Non-repainting Asia liquidity sweep and reclaim. London and New York only, closed bars only."
     override val isOverlay = true
-    override val version = "1.0.0"
+    override val version = "1.1.0"
 
     override fun compute(candles: List<Candle>, params: Map<String, Double>): IndicatorResult {
         if (candles.size < 20) return IndicatorResult(emptyMap())
@@ -101,16 +102,18 @@ class AsiaSweepReclaimIndicator : Indicator {
         val day = utcDay(candles[i].timestamp)
         var high = Double.NEGATIVE_INFINITY
         var low = Double.POSITIVE_INFINITY
-        var count = 0
+        val hours = HashSet<Int>()
         for (j in i - 1 downTo 0) {
             val bar = candles[j]
             if (utcDay(bar.timestamp) != day) break
-            if (utcHour(bar.timestamp) >= 7) continue
+            val hour = utcHour(bar.timestamp)
+            if (hour >= 7) continue
             high = max(high, bar.high)
             low = min(low, bar.low)
-            count += 1
+            hours += hour
         }
-        if (count < 4 || high <= low) return null
+        if (high <= low) return null
+        for (hour in 0..6) if (hour !in hours) return null
         return Asia(high, low)
     }
 
@@ -123,13 +126,14 @@ class AsiaSweepReclaimIndicator : Indicator {
         minBodyAtr: Double,
     ): Hit? {
         if (asia.high - asia.low < pip * 4) return null
-        val buf = bufferPips * pip
+        val pierce = max(bufferPips * pip, atr * 0.15)
         val body = abs(bar.close - bar.open)
         if (atr <= 0.0 || body < minBodyAtr * atr) return null
-        if (bar.high > asia.high + buf && bar.close < asia.high && bar.close < bar.open) {
+        if (bar.close >= asia.high || bar.close <= asia.low) return null
+        if (bar.high > asia.high + pierce && bar.close < bar.open) {
             return Hit("short", bar.high)
         }
-        if (bar.low < asia.low - buf && bar.close > asia.low && bar.close > bar.open) {
+        if (bar.low < asia.low - pierce && bar.close > bar.open) {
             return Hit("long", bar.low)
         }
         return null

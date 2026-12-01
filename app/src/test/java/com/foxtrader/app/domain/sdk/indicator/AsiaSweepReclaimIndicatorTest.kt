@@ -36,6 +36,22 @@ class AsiaSweepReclaimIndicatorTest {
         assertTrue(result.signals.isEmpty())
     }
 
+    @Test
+    fun `a close through the other side is not a reclaim`() {
+        val candles = session().toMutableList()
+        val last = candles[candles.lastIndex - 1]
+        candles[candles.lastIndex - 1] = Candle(last.timestamp, 1.1010, 1.1035, 1.0970, 1.0972, 10.0)
+        val result = indicator.compute(candles, mapOf("pip" to 0.0001))
+        assertTrue(result.signals.isEmpty())
+    }
+
+    @Test
+    fun `missing the first Asia hour does not print a signal`() {
+        val candles = session().drop(4)
+        val result = indicator.compute(candles, mapOf("pip" to 0.0001))
+        assertTrue(result.signals.isEmpty())
+    }
+
     private fun session(): List<Candle> {
         val out = ArrayList<Candle>()
         for (i in 0 until 40) {
