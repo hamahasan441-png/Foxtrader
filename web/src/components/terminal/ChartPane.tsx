@@ -3,6 +3,8 @@ import {
   CandlestickSeries,
   ColorType,
   CrosshairMode,
+  LineSeries,
+  LineStyle,
   createChart,
   createSeriesMarkers,
   type IChartApi,
@@ -20,6 +22,7 @@ import { projectLines, projectZone } from "@/lib/market/project";
 import type { Layers, Tone } from "@/lib/market/types";
 import { useSentiment } from "@/lib/sentiment/client";
 import { markersFor } from "@/lib/sentiment/notes";
+import { sentimentLine } from "@/lib/sentiment/series";
 import { cn } from "@/lib/cn";
 
 type Hover = { o: number; h: number; l: number; c: number } | null;
@@ -50,6 +53,7 @@ type Tokens = {
 };
 
 const LAYER_TOGGLES: { key: keyof Layers; label: string; hint: string }[] = [
+  { key: "sentiment", label: "Myfxbook", hint: "Community long percent" },
   { key: "structure", label: "Structure", hint: "BOS and CHoCH" },
   { key: "liquidity", label: "Liquidity", hint: "Nearest pools" },
   { key: "lit", label: "LIT", hint: "Active entry zone" },
@@ -134,6 +138,7 @@ function ChartView() {
   const hostRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<{ chart: IChartApi; series: ISeriesApi<"Candlestick"> } | null>(null);
   const markerApiRef = useRef<ISeriesMarkersPluginApi<UTCTimestamp> | null>(null);
+  const sentimentRef = useRef<ISeriesApi<"Line"> | null>(null);
   const keyRef = useRef("");
   const appliedRef = useRef({ count: 0, first: 0, last: 0 });
   const viewRef = useRef(0);
@@ -292,6 +297,28 @@ function ChartView() {
     const observer = new ResizeObserver(() => drawRef.current());
     observer.observe(host);
     apiRef.current = { chart, series };
+    const sentimentSeries = chart.addSeries(
+      LineSeries,
+      {
+        color: tokens.accent,
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: "Long %",
+        autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+        priceFormat: { type: "price", precision: 0, minMove: 1 },
+      },
+      1,
+    );
+    sentimentSeries.createPriceLine({
+      price: 50,
+      color: tokens.muted,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      title: "50",
+      axisLabelVisible: true,
+    });
+    sentimentRef.current = sentimentSeries;
     markerApiRef.current = createSeriesMarkers(series, []) as ISeriesMarkersPluginApi<UTCTimestamp>;
     keyRef.current = "";
     appliedRef.current = { count: 0, first: 0, last: 0 };
@@ -302,6 +329,7 @@ function ChartView() {
       chart.remove();
       apiRef.current = null;
       markerApiRef.current = null;
+      sentimentRef.current = null;
       setReady(false);
     };
   }, []);
@@ -397,25 +425,71 @@ function ChartView() {
         candleTime: Date.parse(event.candleTime),
       }));
     const markers: SeriesMarker<UTCTimestamp>[] = [];
-    for (const marker of markersFor(events, tfMs)) {
-      const time = Math.floor(marker.t / 1000);
-      if (!times.has(time)) continue;
-      const up = marker.tone === "up";
-      markers.push({
-        id: marker.id,
-        time: time as UTCTimestamp,
-        position: up ? "aboveBar" : "belowBar",
-        shape: up ? "arrowUp" : "arrowDown",
-        color: up ? "#3f9d78" : "#d16e68",
-        text: marker.text,
-      });
+    if (layers.sentiment) {
+      for (const marker of markersFor(events, tfMs)) {
+        const time = Math.floor(marker.t / 1000);
+        if (!times.has(time)) continue;
+        const up = marker.tone === "up";
+        markers.push({
+          id: marker.id,
+          time: time as UTCTimestamp,
+          position: up ? "aboveBar" : "belowBar",
+          shape: up ? "arrowUp" : "arrowDown",
+          color: up ? "#3f9d78" : "#d16e68",
+          text: marker.text,
+        });
+      }
     }
     try {
       api.setMarkers(markers);
     } catch {
       /* series was replaced */
     }
-  }, [symbol, timeframe, revision, ready, sentiment.board]);
+  }, [symbol, timeframe, revision, ready, layers.sentiment, sentiment.board]);
+
+  useEffect(() => {
+    const series = sentimentRef.current;
+    const chart = apiRef.current?.chart;
+    const tapeNow = getTape(symbol, timeframe);
+    if (!series || !chart || !tapeNow) return;
+    const pane = chart.panes()[1];
+    if (!layers.sentiment) {
+      series.setData([]);
+      try {
+        pane?.setHeight(0);
+      } catch {
+        /* pane stays collapsed by having no data */
+      }
+      return;
+    }
+    try {
+      pane?.setHeight(96);
+    } catch {
+      /* older pane api */
+    }
+    const barMs = timeframeOf(timeframe).sec * 1000;
+    const points = (sentiment.board?.points ?? [])
+      .filter((point) => point.symbol === symbol)
+      .map((point) => ({ collectedAt: Date.parse(point.collectedAt), longPct: point.longPct }));
+    if (mood && points.length === 0) {
+      points.push({ collectedAt: Date.parse(mood.collectedAt), longPct: mood.longPct });
+    }
+    const line = sentimentLine(
+      tapeNow.candles.map((candle) => ({ time: candle.time * 1000 })),
+      points,
+      barMs,
+    );
+    try {
+      series.setData(
+        line.map((point) => ({
+          time: Math.floor(point.time / 1000) as UTCTimestamp,
+          value: point.value,
+        })),
+      );
+    } catch {
+      /* series was replaced */
+    }
+  }, [symbol, timeframe, revision, ready, layers.sentiment, sentiment.board, mood]);
 
   const ohlc = hover ?? (tape && tape.candles.length > 0
     ? {

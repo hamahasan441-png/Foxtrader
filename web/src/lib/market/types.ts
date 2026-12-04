@@ -93,4 +93,5 @@ export type Layers = {
   levels: boolean;
   invalidated: boolean;
   grid: boolean;
+  sentiment: boolean;
 };

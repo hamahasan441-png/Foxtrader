@@ -268,6 +268,38 @@ class SentimentStore:
         with self._lock, self._connect() as db:
             return db.execute(sql, args).fetchall()
 
+    def history(self, *, symbol: str | None = None, limit: int = 96) -> list[sqlite3.Row]:
+        """Real snapshots only, oldest first. A missing symbol returns nothing."""
+        keep = max(1, min(500, limit))
+        with self._lock, self._connect() as db:
+            if symbol:
+                return db.execute(
+                    """
+                    SELECT symbol, long_pct, short_pct, collected_at
+                    FROM (
+                        SELECT symbol, long_pct, short_pct, collected_at
+                        FROM sentiment_snapshots
+                        WHERE symbol = ?
+                        ORDER BY collected_at DESC
+                        LIMIT ?
+                    )
+                    ORDER BY collected_at ASC
+                    """,
+                    (symbol, keep),
+                ).fetchall()
+            return db.execute(
+                """
+                SELECT symbol, long_pct, short_pct, collected_at
+                FROM sentiment_snapshots AS snap
+                WHERE (
+                    SELECT COUNT(*) FROM sentiment_snapshots AS newer
+                    WHERE newer.symbol = snap.symbol AND newer.id > snap.id
+                ) < ?
+                ORDER BY collected_at ASC
+                """,
+                (keep,),
+            ).fetchall()
+
     def log(self, limit: int = 12) -> list[str]:
         with self._lock, self._connect() as db:
             rows = db.execute(

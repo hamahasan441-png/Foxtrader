@@ -45,6 +45,7 @@ async function pull() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const next = (await response.json()) as SentimentBoard;
     if (!next?.status || !Array.isArray(next.rows) || !Array.isArray(next.events)) throw new Error("Bad sentiment payload");
+    if (!Array.isArray(next.points)) next.points = [];
     board = next;
     error = null;
     const prefs = loadPrefs();

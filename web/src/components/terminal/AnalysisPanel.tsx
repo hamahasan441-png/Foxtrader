@@ -49,6 +49,14 @@ export function AnalysisPanel({ onClose }: { onClose?: () => void }) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         <SentimentCard symbol={symbol} />
+        <button
+          type="button"
+          onClick={() => toggleLayer("sentiment")}
+          className="flex h-11 w-full items-center justify-between border-b border-line-soft text-left text-sm"
+        >
+          <span className="text-fg">Myfxbook</span>
+          <span className={layers.sentiment ? "text-accent" : "text-faint"}>{layers.sentiment ? "On" : "Off"}</span>
+        </button>
         <p className="border-b border-line-soft py-3 text-sm text-fg">
           Meridian
           <span className="text-muted"> · {meridianOn ? "on" : "off"}</span>
