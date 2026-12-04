@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { detectChange, fingerprint, type SentimentEvent } from "../src/lib/sentiment/detect.ts";
 import { parseOutlookApi, parseOutlookHtml, type Reading } from "../src/lib/sentiment/parse.ts";
-import type { SentimentBoard, SentimentChange, SentimentRow, SentimentStatus } from "../src/lib/sentiment/board.ts";
+import type { SentimentBoard, SentimentChange, SentimentPoint, SentimentRow, SentimentStatus } from "../src/lib/sentiment/board.ts";
 
 const WIDGET = "https://widgets.myfxbook.com/widgets/outlook.html?type=0";
 const API = "https://www.myfxbook.com/api/get-community-outlook.json";
@@ -213,8 +213,30 @@ function publicBoard(): SentimentBoard {
     status,
     rows,
     events: [...store.events].reverse().slice(0, 200),
+    points: outlookPoints(),
     log: store.log.slice(-12),
   };
+}
+
+function outlookPoints(): SentimentPoint[] {
+  const grouped = new Map<string, Snapshot[]>();
+  for (const row of store.snapshots) {
+    const list = grouped.get(row.symbol) ?? [];
+    list.push(row);
+    grouped.set(row.symbol, list);
+  }
+  const points: SentimentPoint[] = [];
+  for (const list of grouped.values()) {
+    for (const row of list.slice(-96)) {
+      points.push({
+        symbol: row.symbol,
+        longPct: row.longPct,
+        shortPct: row.shortPct,
+        collectedAt: row.collectedAt,
+      });
+    }
+  }
+  return points;
 }
 
 function ageOf(iso: string | null) {

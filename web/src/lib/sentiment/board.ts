@@ -34,9 +34,17 @@ export type SentimentStatus = {
   ageSec: number | null;
 };
 
+export type SentimentPoint = {
+  symbol: string;
+  longPct: number;
+  shortPct: number;
+  collectedAt: string;
+};
+
 export type SentimentBoard = {
   status: SentimentStatus;
   rows: SentimentRow[];
   events: SentimentChange[];
+  points: SentimentPoint[];
   log: string[];
 };

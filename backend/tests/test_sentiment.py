@@ -2,7 +2,7 @@
 
 from app.core.sentiment.detect import detect_change
 from app.core.sentiment.parse import Reading, parse_outlook_api, parse_outlook_html
-from app.core.sentiment.service import scan
+from app.core.sentiment.service import board, scan
 from app.core.sentiment.store import SentimentStore
 
 ROW = """
@@ -134,3 +134,8 @@ def test_failed_scan_keeps_history_and_duplicate_change_is_ignored(tmp_path):
     assert len(eurusd) == 1
     assert eurusd[0]["long_change"] == 4
     assert eurusd[0]["current_long"] == 85
+    points = board(store, symbol="EURUSD")["points"]
+    longs = [point["longPct"] for point in points]
+    assert 81 in longs
+    assert 85 in longs
+    assert all(point["symbol"] == "EURUSD" for point in points)

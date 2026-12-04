@@ -16,6 +16,7 @@ const DEFAULT_LAYERS: Layers = {
   levels: true,
   invalidated: false,
   grid: true,
+  sentiment: true,
 };
 
 const TF_IDS = new Set<string>(TIMEFRAMES.map((frame) => frame.id));

@@ -108,6 +108,15 @@ def board(
         }
         for row in store.events(limit=limit, offset=offset, symbol=symbol)
     ]
+    points = [
+        {
+            "symbol": row["symbol"],
+            "longPct": row["long_pct"],
+            "shortPct": row["short_pct"],
+            "collectedAt": _iso(int(row["collected_at"])),
+        }
+        for row in store.history(symbol=symbol, limit=500 if symbol else 96)
+    ]
     return {
         "status": {
             "status": status.status,
@@ -124,6 +133,7 @@ def board(
         },
         "rows": rows,
         "events": events,
+        "points": points,
         "log": store.log(),
     }
 

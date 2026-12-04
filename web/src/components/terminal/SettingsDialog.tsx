@@ -31,6 +31,7 @@ export function SettingsDialog() {
           <div className="mt-3">
             <Row label="Tape" on={!paused} onClick={() => setPaused(!paused)} onText="Running" offText="Paused" />
             <Row label="Grid" on={layers.grid} onClick={() => toggleLayer("grid")} />
+            <Row label="Myfxbook" on={layers.sentiment} onClick={() => toggleLayer("sentiment")} />
             <Row
               label="Invalid setups"
               on={layers.invalidated}

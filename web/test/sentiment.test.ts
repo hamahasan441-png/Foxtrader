@@ -3,6 +3,7 @@ import test from "node:test";
 import { detectChange } from "../src/lib/sentiment/detect.ts";
 import { alignCandle, markersFor } from "../src/lib/sentiment/notes.ts";
 import { parseOutlookApi, parseOutlookHtml } from "../src/lib/sentiment/parse.ts";
+import { sentimentLine } from "../src/lib/sentiment/series.ts";
 
 const ROW = `
 <tr symbolId="1">
@@ -96,3 +97,25 @@ test("events in one candle stay separate and share one chart marker", () => {
   assert.match(markers[0]!.text, /L\+4/);
   assert.match(markers[0]!.text, /L\+1/);
 });
+
+test("the sentiment line holds a real reading and does not rewrite a closed candle", () => {
+  const bar = 60_000;
+  const open = Date.UTC(2026, 11, 4, 12, 0, 0);
+  const candles = [0, 1, 2, 3].map((index) => ({ time: open + index * bar }));
+  const first = sentimentLine(candles, [{ collectedAt: open + bar + 5_000, longPct: 81 }], bar);
+  assert.deepEqual(first.map((point) => point.value), [81, 81, 81]);
+  assert.equal(first[0]!.time, candles[1]!.time);
+  const next = sentimentLine(
+    candles,
+    [
+      { collectedAt: open + bar + 5_000, longPct: 81 },
+      { collectedAt: open + 3 * bar + 5_000, longPct: 85 },
+    ],
+    bar,
+  );
+  assert.equal(next[0]!.value, 81);
+  assert.equal(next[1]!.value, 81);
+  assert.equal(next[2]!.value, 85);
+  assert.equal(sentimentLine(candles, [{ collectedAt: open, longPct: 150 }], bar).length, 0);
+});
+
