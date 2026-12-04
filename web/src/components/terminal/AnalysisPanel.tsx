@@ -3,6 +3,7 @@ import { getTape } from "@/lib/market/cache";
 import { instrumentOf } from "@/lib/market/instruments";
 import { formatRMultiple } from "@/lib/market/format";
 import { cn } from "@/lib/cn";
+import { SentimentCard } from "./SentimentCard";
 
 export function AnalysisPanel({ onClose }: { onClose?: () => void }) {
   const symbol = useDesk((state) => state.symbol);
@@ -25,6 +26,9 @@ export function AnalysisPanel({ onClose }: { onClose?: () => void }) {
           ) : null}
         </div>
         <p className="px-3 py-6 text-sm text-muted">Waiting for Dukascopy.</p>
+        <div className="px-3">
+          <SentimentCard symbol={symbol} />
+        </div>
       </section>
     );
   }
@@ -44,6 +48,7 @@ export function AnalysisPanel({ onClose }: { onClose?: () => void }) {
         ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+        <SentimentCard symbol={symbol} />
         <p className="border-b border-line-soft py-3 text-sm text-fg">
           Meridian
           <span className="text-muted"> · {meridianOn ? "on" : "off"}</span>

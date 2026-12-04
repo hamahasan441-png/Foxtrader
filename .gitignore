@@ -46,3 +46,6 @@ Thumbs.db
 
 # Agent-generated review artifacts (never part of the app)
 semantic-review/
+
+# Myfxbook sentiment cache
+web/data/
