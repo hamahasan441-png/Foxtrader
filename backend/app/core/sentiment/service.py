@@ -8,8 +8,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Callable
 
 from app.core.sentiment.parse import Reading, parse_outlook_api, parse_outlook_html
 from app.core.sentiment.store import SentimentStore
@@ -67,7 +67,13 @@ def scan(store: SentimentStore, fetch: Fetch = fetch_text, now_ms: int | None = 
         _scan_lock.release()
 
 
-def board(store: SentimentStore, *, limit: int = 200, offset: int = 0, symbol: str | None = None) -> dict:
+def board(
+    store: SentimentStore,
+    *,
+    limit: int = 200,
+    offset: int = 0,
+    symbol: str | None = None,
+) -> dict:
     status = store.status()
     rows = []
     for row in store.latest():
@@ -106,8 +112,12 @@ def board(store: SentimentStore, *, limit: int = 200, offset: int = 0, symbol: s
         "status": {
             "status": status.status,
             "message": status.message,
-            "lastSuccessAt": None if status.last_success_at is None else _iso(status.last_success_at),
-            "lastAttemptAt": None if status.last_attempt_at is None else _iso(status.last_attempt_at),
+            "lastSuccessAt": (
+                None if status.last_success_at is None else _iso(status.last_success_at)
+            ),
+            "lastAttemptAt": (
+                None if status.last_attempt_at is None else _iso(status.last_attempt_at)
+            ),
             "symbolCount": status.symbol_count,
             "source": status.source,
             "ageSec": status.age_sec,
@@ -155,7 +165,9 @@ def _load(store: SentimentStore, fetch: Fetch) -> tuple[list[Reading], str]:
         raise RuntimeError("Myfxbook returned a challenge page. Stored history was kept.")
     readings, rejected = parse_outlook_html(html)
     if len(readings) < 10:
-        raise RuntimeError(f"Outlook parse failed ({len(readings)} instruments). Nothing was replaced.")
+        raise RuntimeError(
+            f"Outlook parse failed ({len(readings)} instruments). Nothing was replaced."
+        )
     if rejected > len(readings):
         store.note(f"parser rejected {rejected} rows")
     return readings, "Myfxbook Community Outlook"

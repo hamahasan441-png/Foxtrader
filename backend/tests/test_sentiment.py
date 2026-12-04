@@ -1,7 +1,7 @@
 """Community Outlook parsing, change detection, and durable history."""
 
-from app.core.sentiment.parse import Reading, parse_outlook_api, parse_outlook_html
 from app.core.sentiment.detect import detect_change
+from app.core.sentiment.parse import Reading, parse_outlook_api, parse_outlook_html
 from app.core.sentiment.service import scan
 from app.core.sentiment.store import SentimentStore
 
@@ -27,7 +27,9 @@ ROW = """
 
 def _many(html: str) -> str:
     extra = []
-    for index, symbol in enumerate(("USDJPY", "XAUUSD", "USDCAD", "AUDUSD", "NZDUSD", "EURJPY", "GBPJPY", "USDCHF")):
+    for index, symbol in enumerate(
+        ("USDJPY", "XAUUSD", "USDCAD", "AUDUSD", "NZDUSD", "EURJPY", "GBPJPY", "USDCHF")
+    ):
         extra.append(
             f'<tr symbolId="{index + 3}"><a href="/outlook/{symbol}">{symbol}</a>'
             "<td>Short</td><td>30%</td><td>1 Lots</td><td>1</td>"
@@ -48,10 +50,13 @@ def test_html_keeps_valid_rows_and_strips_volume_commas():
 def test_empty_and_broken_rows_do_not_wipe_valid_ones():
     html = (
         ROW
-        + '<tr symbolId="9"><a href="/outlook/USDJPY">USDJPY</a><td>Short</td><td>150%</td></tr>'
-        + '<tr symbolId="8"><a href="/outlook/FB">FB</a><td>Short</td><td>0%</td><td>0.50 Lots</td><td>1</td>'
+        + '<tr symbolId="9"><a href="/outlook/USDJPY">USDJPY</a>'
+        + "<td>Short</td><td>150%</td></tr>"
+        + '<tr symbolId="8"><a href="/outlook/FB">FB</a>'
+        + "<td>Short</td><td>0%</td><td>0.50 Lots</td><td>1</td>"
         + "<td>Long</td><td>100%</td><td>0.50 Lots</td><td>1</td></tr>"
-        + '<tr symbolId="7"><a href="/outlook/EURDKK">EURDKK</a><td>Short</td><td>0%</td><td>0 Lots</td><td>0</td>'
+        + '<tr symbolId="7"><a href="/outlook/EURDKK">EURDKK</a>'
+        + "<td>Short</td><td>0%</td><td>0 Lots</td><td>0</td>"
         + "<td>Long</td><td>0%</td><td>0 Lots</td><td>0</td></tr>"
     )
     readings, rejected = parse_outlook_html(html)
@@ -65,12 +70,32 @@ def test_empty_and_broken_rows_do_not_wipe_valid_ones():
 
 def test_api_payload_and_unchanged_snapshot_create_no_event():
     readings, _ = parse_outlook_api(
-        {"symbols": [{"name": "XAUUSD", "longPercentage": 62, "shortPercentage": 38, "longVolume": 10, "shortVolume": 4, "longPositions": 3, "shortPositions": 2}]}
+        {
+            "symbols": [
+                {
+                    "name": "XAUUSD",
+                    "longPercentage": 62,
+                    "shortPercentage": 38,
+                    "longVolume": 10,
+                    "shortVolume": 4,
+                    "longPositions": 3,
+                    "shortPositions": 2,
+                }
+            ]
+        }
     )
     assert readings[0].symbol == "XAUUSD"
     same = readings[0]
     assert detect_change(same, same, 1_700_000_000_000) is None
-    moved = Reading(same.symbol, 66, 34, same.long_volume, same.short_volume, same.long_positions, same.short_positions)
+    moved = Reading(
+        same.symbol,
+        66,
+        34,
+        same.long_volume,
+        same.short_volume,
+        same.long_positions,
+        same.short_positions,
+    )
     minute = 1_700_000_000_000 - (1_700_000_000_000 % 60_000)
     first = detect_change(same, moved, minute + 5_000)
     again = detect_change(same, moved, minute + 40_000)

@@ -1,4 +1,7 @@
-"""Authoritative Community Outlook API. Android and web read this, they do not poll Myfxbook themselves."""
+"""Authoritative Community Outlook API.
+
+Android and web read this. They do not poll Myfxbook themselves.
+"""
 
 from __future__ import annotations
 

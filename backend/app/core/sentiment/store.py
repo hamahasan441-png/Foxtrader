@@ -7,7 +7,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from app.core.sentiment.detect import SentimentEvent, detect_change, fingerprint
+from app.core.sentiment.detect import detect_change, fingerprint
 from app.core.sentiment.parse import Reading
 
 _SCHEMA = """
@@ -79,7 +79,8 @@ class SentimentStore:
         with self._connect() as db:
             db.executescript(_SCHEMA)
             db.execute(
-                "INSERT INTO sentiment_collector (id, status, message) VALUES (1, 'idle', 'No scan yet') "
+                "INSERT INTO sentiment_collector (id, status, message) "
+                "VALUES (1, 'idle', 'No scan yet') "
                 "ON CONFLICT(id) DO NOTHING"
             )
 
@@ -192,7 +193,9 @@ class SentimentStore:
 
     def api_used_today(self, day: str) -> int:
         with self._lock, self._connect() as db:
-            row = db.execute("SELECT api_day, api_count FROM sentiment_collector WHERE id = 1").fetchone()
+            row = db.execute(
+                "SELECT api_day, api_count FROM sentiment_collector WHERE id = 1"
+            ).fetchone()
         if row is None or row["api_day"] != day:
             return 0
         return int(row["api_count"])
@@ -242,7 +245,13 @@ class SentimentStore:
                 """
             ).fetchall()
 
-    def events(self, *, limit: int = 200, offset: int = 0, symbol: str | None = None) -> list[sqlite3.Row]:
+    def events(
+        self,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+        symbol: str | None = None,
+    ) -> list[sqlite3.Row]:
         limit = max(1, min(500, limit))
         offset = max(0, offset)
         sql = """
