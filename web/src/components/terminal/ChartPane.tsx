@@ -467,6 +467,33 @@ function ChartView() {
           </div>
         </div>
       </div>
+      <button
+        type="button"
+        onClick={() => (indicatorsOpen ? closeIndicators() : setIndicatorsOpen(true))}
+        className="block w-full border-b border-line px-3 py-2 text-left"
+      >
+        <div className="mb-1 flex items-center justify-between gap-2 text-sm">
+          <span className="font-medium text-fg">Myfxbook sentiment</span>
+          <span className={sentiment.board?.status.status === "live" ? "text-bull" : "text-muted"}>
+            {sentiment.board?.status.status === "live" ? "live" : sentiment.board ? sentiment.board.status.status : "loading"}
+          </span>
+        </div>
+        {mood ? (
+          <>
+            <div className="flex h-2.5 overflow-hidden rounded-full bg-raised">
+              <div className="h-full bg-bear" style={{ width: `${mood.shortPct}%` }} />
+              <div className="h-full bg-bull" style={{ width: `${mood.longPct}%` }} />
+            </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-xs tabular-nums">
+              <span className="text-bear">short {mood.shortPct}%</span>
+              <span className="text-muted">{symbol}</span>
+              <span className="text-bull">long {mood.longPct}%</span>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-muted">{sentiment.error ?? "Reading Myfxbook Community Outlook…"}</p>
+        )}
+      </button>
       <div className="relative flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line-soft px-2">
         <button
           type="button"
@@ -481,18 +508,6 @@ function ChartView() {
         </button>
         <span className={cn("shrink-0 px-2 text-sm", meridianOn ? "text-accent" : "text-faint")}>
           Meridian {meridianOn ? "on" : "off"}
-        </span>
-        <span className="shrink-0 px-2 font-mono text-xs tabular-nums text-muted">
-          {mood ? (
-            <>
-              <span className="text-bull">{mood.longPct}% L</span>
-              {" / "}
-              <span className="text-bear">{mood.shortPct}% S</span>
-              {sentiment.board?.status.status === "live" ? "" : " · stale"}
-            </>
-          ) : (
-            "Myfxbook …"
-          )}
         </span>
         {LAYER_TOGGLES.map((layer) => {
           const on = layers[layer.key];
