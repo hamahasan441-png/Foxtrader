@@ -214,28 +214,6 @@ class MarketRepositoryImpl @Inject constructor(
             )
             dao.prune(symbol, timeframe.label, appPreferences.maxCachedBars.value)
             Unit
-        }.recoverCatching { error ->
-            // Selecting an unimplemented provider is a configuration error, not
-            // a transient network fault: surface it instead of papering over it
-            // with synthetic bars the user did not ask for.
-            if (error is ProviderNotImplementedException) throw error
-            if (appPreferences.dataProvider.value != requestedProvider) throw error
-
-            // Network failed — if cache is empty, seed synthetic data so the
-            // chart is never blank. Real data replaces it on the next success.
-            //
-            // The seed is tagged SYNTHETIC so the UI can label it and the
-            // decision engine can veto on it. Silently mixing fabricated bars
-            // into the same table as real ones is the single most dangerous
-            // thing this app could do.
-            if (dao.count(symbol, timeframe.label) == 0) {
-                val seed = SampleData.generate(symbol, timeframe, limit)
-                dao.upsertAll(seed.map { it.toEntity(symbol, timeframe, CandleSource.SYNTHETIC) })
-                liveSeriesSanitized.remove(seriesKey(symbol, timeframe))
-            } else {
-                throw error
-            }
-            Unit
         }.rethrowCancellation()
     }
 
@@ -330,14 +308,13 @@ class MarketRepositoryImpl @Inject constructor(
         val cached = dao.getAll(symbol, timeframe.label, appPreferences.maxCachedBars.value)
         if (cached.isNotEmpty()) {
             SourcedCandles(cached.map { it.toDomain() }, cached.provenance())
-        } else {
-            // Seed sample data if cache empty (scanner needs data to function).
-            // Tagged SYNTHETIC so scanner rows built from it are badged, not
-            // presented as a real opportunity.
+        } else if (appPreferences.dataProvider.value == DataProvider.SAMPLE) {
             val seed = SampleData.generate(symbol, timeframe, SEED_BARS)
             dao.upsertAll(seed.map { it.toEntity(symbol, timeframe, CandleSource.SYNTHETIC) })
             liveSeriesSanitized.remove(seriesKey(symbol, timeframe))
             SourcedCandles(seed, CandleSource.SYNTHETIC)
+        } else {
+            SourcedCandles.EMPTY
         }
     }
 

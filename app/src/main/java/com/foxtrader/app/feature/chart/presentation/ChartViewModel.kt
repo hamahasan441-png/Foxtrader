@@ -579,7 +579,11 @@ class ChartViewModel @Inject constructor(
         // mode the display close is the (O+H+L+C)/4 average and in Renko mode a
         // brick boundary, neither of which ever traded, so paper orders filled
         // and marked at a price the market never printed.
-        paperTradingSession.onPrice(symbol, candles.last().close)
+        // Only a real or previously cached series may move a paper position.
+        // A synthetic walk must not hit stops or fill one-tap orders.
+        if (source.isTrustworthy) {
+            paperTradingSession.onPrice(symbol, candles.last().close)
+        }
 
         // `CRASH-SAFETY` This pipeline is reached from the flow-driven data path
         // (observeMarket → onMergedCandlesChanged) where an uncaught exception
