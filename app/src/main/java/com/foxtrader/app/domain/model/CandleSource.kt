@@ -3,12 +3,11 @@ package com.foxtrader.app.domain.model
 /**
  * Provenance of a cached candle series.
  *
- * FoxTrader seeds synthetic bars whenever a provider is unreachable so the
- * chart is never blank. That behaviour is only safe if synthetic bars are
- * *distinguishable* from real ones: the AI, the scanner and the backtester all
- * produce confident directional narratives, and a trader must never mistake a
- * narrative computed over a random walk for one computed over their broker's
- * prices.
+ * FoxTrader writes synthetic bars only when the user selects the Sample
+ * provider. A failed live provider leaves the chart empty rather than
+ * inventing prices. Synthetic bars stay distinguishable from real ones:
+ * the scanner and the backtester must never treat a random walk as a
+ * broker series, and paper orders must not fill against it.
  *
  * Provenance is deliberately modelled at the **series** level rather than on
  * [Candle]. A candle is the atomic unit of price maths shared by every
