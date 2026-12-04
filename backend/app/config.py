@@ -70,6 +70,12 @@ class Settings:
     trusted_proxies: list[str] = field(default_factory=list)
     app_name: str = "FoxTrader Market Data API"
     version: str = "0.1.0"
+    #: Start the five-minute Community Outlook collector inside this process.
+    #: Direct construction (tests) leaves it off. `from_env` turns it on.
+    sentiment_collect: bool = False
+    #: SQLite file for sentiment history. Empty uses [db_path] when the store is
+    #: sqlite, otherwise a temp file so tests do not write into the repo.
+    sentiment_db: str = ""
 
     @staticmethod
     def from_env() -> Settings:
@@ -91,4 +97,6 @@ class Settings:
             trusted_proxies=_split_csv(os.environ.get("FOX_TRUSTED_PROXIES", "")),
             app_name=os.environ.get("FOX_APP_NAME", "FoxTrader Market Data API"),
             version=os.environ.get("FOX_VERSION", "0.1.0"),
+            sentiment_collect=_env_bool("FOX_SENTIMENT_COLLECT", True),
+            sentiment_db=os.environ.get("FOX_SENTIMENT_DB", "").strip(),
         )
