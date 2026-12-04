@@ -11,8 +11,39 @@ function marketApi(): { name: string; configureServer: (server: ViteDevServer) =
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const raw = req.url ?? "";
-        if (!raw.startsWith("/api/market")) {
+        if (!raw.startsWith("/api/market") && !raw.startsWith("/api/sentiment")) {
           next();
+          return;
+        }
+        if (raw.startsWith("/api/sentiment")) {
+          try {
+            const mod = (await server.ssrLoadModule("/server/sentiment.server.ts")) as {
+              readBoard: () => Promise<unknown>;
+            };
+            const board = await mod.readBoard();
+            res.statusCode = 200;
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify(board));
+          } catch (error) {
+            res.statusCode = 200;
+            res.setHeader("content-type", "application/json");
+            res.end(
+              JSON.stringify({
+                status: {
+                  status: "error",
+                  message: error instanceof Error ? error.message : "Sentiment scan failed",
+                  lastSuccessAt: null,
+                  lastAttemptAt: new Date().toISOString(),
+                  symbolCount: 0,
+                  source: "",
+                  ageSec: null,
+                },
+                rows: [],
+                events: [],
+                log: [],
+              }),
+            );
+          }
           return;
         }
         const url = new URL(raw, "http://127.0.0.1");

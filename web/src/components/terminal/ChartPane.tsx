@@ -4,17 +4,22 @@ import {
   ColorType,
   CrosshairMode,
   createChart,
+  createSeriesMarkers,
   type IChartApi,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { useDesk } from "@/lib/market/desk";
 import { getTape } from "@/lib/market/cache";
 import { changeOf, lastOf } from "@/lib/market/engine";
-import { instrumentOf } from "@/lib/market/instruments";
+import { instrumentOf, timeframeOf } from "@/lib/market/instruments";
 import { formatPct, formatPx } from "@/lib/market/format";
 import { projectLines, projectZone } from "@/lib/market/project";
 import type { Layers, Tone } from "@/lib/market/types";
+import { useSentiment } from "@/lib/sentiment/client";
+import { markersFor } from "@/lib/sentiment/notes";
 import { cn } from "@/lib/cn";
 
 type Hover = { o: number; h: number; l: number; c: number } | null;
@@ -113,6 +118,8 @@ function ChartView() {
   const feed = useDesk((state) => state.feed);
   const refresh = useDesk((state) => state.refresh);
   const setMeridian = useDesk((state) => state.setMeridian);
+  const sentiment = useSentiment();
+  const mood = sentiment.board?.rows.find((row) => row.symbol === symbol) ?? null;
   const meridianOn = layers.structure || layers.liquidity || layers.lit || layers.levels;
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const inst = instrumentOf(symbol);
@@ -126,6 +133,7 @@ function ChartView() {
   const aliveRef = useRef(true);
   const hostRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<{ chart: IChartApi; series: ISeriesApi<"Candlestick"> } | null>(null);
+  const markerApiRef = useRef<ISeriesMarkersPluginApi<UTCTimestamp> | null>(null);
   const keyRef = useRef("");
   const appliedRef = useRef({ count: 0, first: 0, last: 0 });
   const viewRef = useRef(0);
@@ -284,6 +292,7 @@ function ChartView() {
     const observer = new ResizeObserver(() => drawRef.current());
     observer.observe(host);
     apiRef.current = { chart, series };
+    markerApiRef.current = createSeriesMarkers(series, []) as ISeriesMarkersPluginApi<UTCTimestamp>;
     keyRef.current = "";
     appliedRef.current = { count: 0, first: 0, last: 0 };
     setReady(true);
@@ -292,6 +301,7 @@ function ChartView() {
       observer.disconnect();
       chart.remove();
       apiRef.current = null;
+      markerApiRef.current = null;
       setReady(false);
     };
   }, []);
@@ -366,6 +376,47 @@ function ChartView() {
     }
   }, [symbol, timeframe, revision, layers, viewNonce, ready, inst.digits]);
 
+  useEffect(() => {
+    const api = markerApiRef.current;
+    const tapeNow = getTape(symbol, timeframe);
+    if (!api || !tapeNow) return;
+    const tfMs = timeframeOf(timeframe).sec * 1000;
+    const times = new Set(tapeNow.candles.map((candle) => candle.time));
+    const events = (sentiment.board?.events ?? [])
+      .filter((event) => event.symbol === symbol)
+      .map((event) => ({
+        id: event.id,
+        symbol: event.symbol,
+        previousLong: event.previousLong,
+        currentLong: event.currentLong,
+        previousShort: event.previousShort,
+        currentShort: event.currentShort,
+        longChange: event.longChange,
+        shortChange: event.shortChange,
+        detectedAt: Date.parse(event.detectedAt),
+        candleTime: Date.parse(event.candleTime),
+      }));
+    const markers: SeriesMarker<UTCTimestamp>[] = [];
+    for (const marker of markersFor(events, tfMs)) {
+      const time = Math.floor(marker.t / 1000);
+      if (!times.has(time)) continue;
+      const up = marker.tone === "up";
+      markers.push({
+        id: marker.id,
+        time: time as UTCTimestamp,
+        position: up ? "aboveBar" : "belowBar",
+        shape: up ? "arrowUp" : "arrowDown",
+        color: up ? "#3f9d78" : "#d16e68",
+        text: marker.text,
+      });
+    }
+    try {
+      api.setMarkers(markers);
+    } catch {
+      /* series was replaced */
+    }
+  }, [symbol, timeframe, revision, ready, sentiment.board]);
+
   const ohlc = hover ?? (tape && tape.candles.length > 0
     ? {
         o: tape.candles[tape.candles.length - 1].open,
@@ -430,6 +481,18 @@ function ChartView() {
         </button>
         <span className={cn("shrink-0 px-2 text-sm", meridianOn ? "text-accent" : "text-faint")}>
           Meridian {meridianOn ? "on" : "off"}
+        </span>
+        <span className="shrink-0 px-2 font-mono text-xs tabular-nums text-muted">
+          {mood ? (
+            <>
+              <span className="text-bull">{mood.longPct}% L</span>
+              {" / "}
+              <span className="text-bear">{mood.shortPct}% S</span>
+              {sentiment.board?.status.status === "live" ? "" : " · stale"}
+            </>
+          ) : (
+            "Myfxbook …"
+          )}
         </span>
         {LAYER_TOGGLES.map((layer) => {
           const on = layers[layer.key];
