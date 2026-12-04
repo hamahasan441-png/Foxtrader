@@ -16,6 +16,26 @@ function marketApi(): { name: string; configureServer: (server: ViteDevServer) =
           return;
         }
         if (raw.startsWith("/api/sentiment")) {
+          const backend = process.env.FOX_BACKEND_URL?.replace(/\/$/, "");
+          if (backend) {
+            try {
+              const target = new URL(raw, "http://127.0.0.1");
+              const proxied = await fetch(`${backend}/api/v1/sentiment${target.search}`);
+              const body = await proxied.text();
+              res.statusCode = proxied.status;
+              res.setHeader("content-type", "application/json");
+              res.end(body);
+            } catch (error) {
+              res.statusCode = 502;
+              res.setHeader("content-type", "application/json");
+              res.end(
+                JSON.stringify({
+                  error: error instanceof Error ? error.message : "Sentiment backend is not reachable",
+                }),
+              );
+            }
+            return;
+          }
           try {
             const mod = (await server.ssrLoadModule("/server/sentiment.server.ts")) as {
               readBoard: () => Promise<unknown>;

@@ -8,6 +8,9 @@ lives in `app.core` (pure, framework-free); this module is intentionally thin.
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,10 +31,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
     settings = settings or Settings.from_env()
     provider = build_provider(settings.provider)
+    sentiment_path = _sentiment_path(settings)
+    from app.core.sentiment.service import board as sentiment_board
+    from app.core.sentiment.service import start_collector
+    from app.core.sentiment.store import SentimentStore
 
-    app = FastAPI(title=settings.app_name, version=settings.version)
+    sentiment = SentimentStore(sentiment_path)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop = None
+        if settings.sentiment_collect:
+            stop = start_collector(app.state.sentiment)
+        yield
+        if stop is not None:
+            stop()
+
+    app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
     app.state.settings = settings
     app.state.provider = provider
+    app.state.sentiment = sentiment
+    app.state.sentiment_board = sentiment_board
 
     # Auth + cloud-sync stores. Default (from_env) is the durable SQLite
     # backend; direct construction / tests default to in-memory. Both backends
@@ -98,12 +118,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # (the pure core and its tests never import this module).
     from app.routers.auth import router as auth_router
     from app.routers.market import router as market_router
+    from app.routers.sentiment import router as sentiment_router
     from app.routers.sync import router as sync_router
 
     app.include_router(market_router)
+    app.include_router(sentiment_router)
     app.include_router(auth_router)
     app.include_router(sync_router)
     return app
+
+
+def _sentiment_path(settings: Settings) -> str:
+    if settings.sentiment_db:
+        return settings.sentiment_db
+    if settings.store_backend == "sqlite":
+        return settings.db_path
+    return os.path.join(tempfile.gettempdir(), "foxtrader-sentiment.db")
 
 
 app = create_app()
