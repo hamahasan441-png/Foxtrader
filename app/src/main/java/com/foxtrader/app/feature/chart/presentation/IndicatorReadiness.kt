@@ -133,6 +133,11 @@ enum class ChartStudyId(
     SMT("SMT", 40, requiresTimeAxis = true, contextHint = "needs a correlated peer feed"),
     TRADE_PRO("TradePro", 30, requiresTimeAxis = true),
     BINARY_3M("Deriv 3m", 80, requiresTimeAxis = true, contextHint = "Deriv + M1 only"),
+    MYFXBOOK(
+        "Myfxbook",
+        0,
+        contextHint = "Community Outlook long/short. Not calculated from price",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }

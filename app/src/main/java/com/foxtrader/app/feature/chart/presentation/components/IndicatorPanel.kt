@@ -99,6 +99,16 @@ fun IndicatorPanel(
                 )
 
                 IndicatorCategory(
+                    title = "Sentiment",
+                    items = listOf(
+                        StudyItem("Myfxbook", ChartStudyId.MYFXBOOK, toggles.myfxbook) { t ->
+                            t.copy(myfxbook = !t.myfxbook)
+                        },
+                    ),
+                    onToggle = guardedToggle,
+                )
+
+                IndicatorCategory(
                     title = "Signal engines",
                     items = listOf(
                         StudyItem("Meridian", ChartStudyId.LIT, toggles.meridianActive) { t ->
