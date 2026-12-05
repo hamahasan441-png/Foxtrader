@@ -612,6 +612,7 @@ fun ChartScreen(
         if (state.hasData && !immersive) {
             ChartPaneStack(
                 indicators = state.indicators,
+                symbol = state.symbol,
                 candles = displayCandles,
                 rsiValues = state.rsiValues,
                 macdLine = state.macdLine,

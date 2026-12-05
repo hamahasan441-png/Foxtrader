@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 @Composable
 fun ChartPaneStack(
     indicators: IndicatorToggles,
+    symbol: String,
     candles: CandleSeries,
     rsiValues: ImmutableDoubleSeries?,
     macdLine: ImmutableDoubleSeries?,
@@ -61,6 +62,7 @@ fun ChartPaneStack(
     modifier: Modifier = Modifier,
 ) {
     val active = buildList {
+        if (indicators.myfxbook) add(StudyPane.MYFXBOOK)
         if (indicators.rsi && rsiValues != null && candles.isNotEmpty()) add(StudyPane.RSI)
         if (indicators.rsiOrderFlow && candles.isNotEmpty()) add(StudyPane.RSI_ORDER_FLOW)
         if (indicators.rsiReversal && candles.isNotEmpty()) add(StudyPane.RSI_CANDLE)
@@ -151,6 +153,8 @@ fun ChartPaneStack(
 
         if (!collapsed) {
             when (selected) {
+                StudyPane.MYFXBOOK -> MyfxbookSentimentPane(symbol = symbol)
+
                 StudyPane.RSI -> rsiValues?.let {
                     RsiSubChart(
                         rsiValues = it,
@@ -247,6 +251,7 @@ private fun StudyTab(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 private enum class StudyPane(val key: String, val label: String) {
+    MYFXBOOK("myfxbook", "Myfxbook"),
     RSI("rsi", "RSI"),
     RSI_ORDER_FLOW("rsi_order_flow", "RSI OF"),
     RSI_CANDLE("rsi_candle", "RSI Candle"),
