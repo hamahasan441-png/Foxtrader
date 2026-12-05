@@ -28,6 +28,8 @@ class MyfxbookOutlookTest {
         assertEquals(listOf("EURUSD"), readings.map { it.symbol })
         assertEquals(81.0, readings[0].longPct, 0.0)
         assertEquals(18.0, readings[0].shortPct, 0.0)
+        assertEquals(13437.91, readings[0].longLots ?: 0.0, 0.0)
+        assertEquals(3101.61, readings[0].shortLots ?: 0.0, 0.0)
         assertEquals("Myfxbook Community Outlook", readings[0].source)
     }
 

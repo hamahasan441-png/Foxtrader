@@ -104,6 +104,9 @@ fun IndicatorPanel(
                         StudyItem("Myfxbook", ChartStudyId.MYFXBOOK, toggles.myfxbook) { t ->
                             t.copy(myfxbook = !t.myfxbook)
                         },
+                        StudyItem("Market Depth", ChartStudyId.CROWD_DEPTH, toggles.crowdDepth) { t ->
+                            t.copy(crowdDepth = !t.crowdDepth)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )

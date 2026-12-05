@@ -138,6 +138,11 @@ enum class ChartStudyId(
         0,
         contextHint = "Community Outlook long/short. Not calculated from price",
     ),
+    CROWD_DEPTH(
+        "Market Depth",
+        0,
+        contextHint = "Real long/short lots. A mark needs a rise plus a closed sweep",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }

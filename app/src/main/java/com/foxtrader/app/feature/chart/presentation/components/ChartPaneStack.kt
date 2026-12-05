@@ -63,6 +63,7 @@ fun ChartPaneStack(
 ) {
     val active = buildList {
         if (indicators.myfxbook) add(StudyPane.MYFXBOOK)
+        if (indicators.crowdDepth) add(StudyPane.CROWD_DEPTH)
         if (indicators.rsi && rsiValues != null && candles.isNotEmpty()) add(StudyPane.RSI)
         if (indicators.rsiOrderFlow && candles.isNotEmpty()) add(StudyPane.RSI_ORDER_FLOW)
         if (indicators.rsiReversal && candles.isNotEmpty()) add(StudyPane.RSI_CANDLE)
@@ -154,6 +155,7 @@ fun ChartPaneStack(
         if (!collapsed) {
             when (selected) {
                 StudyPane.MYFXBOOK -> MyfxbookSentimentPane(symbol = symbol)
+                StudyPane.CROWD_DEPTH -> CrowdDepthPane(symbol = symbol)
 
                 StudyPane.RSI -> rsiValues?.let {
                     RsiSubChart(
@@ -252,6 +254,7 @@ private fun StudyTab(label: String, selected: Boolean, onClick: () -> Unit) {
 
 private enum class StudyPane(val key: String, val label: String) {
     MYFXBOOK("myfxbook", "Myfxbook"),
+    CROWD_DEPTH("crowd_depth", "Depth"),
     RSI("rsi", "RSI"),
     RSI_ORDER_FLOW("rsi_order_flow", "RSI OF"),
     RSI_CANDLE("rsi_candle", "RSI Candle"),
