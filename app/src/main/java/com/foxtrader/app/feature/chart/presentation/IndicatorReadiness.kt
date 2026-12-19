@@ -138,6 +138,12 @@ enum class ChartStudyId(
         0,
         contextHint = "Community Outlook long/short. Not calculated from price",
     ),
+    STRONG_LEVEL(
+        "Strong Level",
+        0,
+        requiresTimeAxis = true,
+        contextHint = "Real M1 history (15+ days). Experimental, signals only",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }
