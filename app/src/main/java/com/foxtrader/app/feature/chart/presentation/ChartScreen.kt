@@ -135,7 +135,9 @@ fun ChartScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strongLevelState by strongLevelViewModel.state.collectAsStateWithLifecycle()
     val strongLevelSettings by strongLevelViewModel.settings.collectAsStateWithLifecycle()
-    LaunchedEffect(state.symbol) { strongLevelViewModel.load(state.symbol) }
+    LaunchedEffect(state.symbol, state.indicators.strongLevel) {
+        if (state.indicators.strongLevel) strongLevelViewModel.load(state.symbol)
+    }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()

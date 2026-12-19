@@ -2,8 +2,10 @@ package com.foxtrader.app.data.stronglevel
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.foxtrader.app.domain.usecase.preferences.AppPreferences
 import com.foxtrader.app.domain.usecase.stronglevel.ExitReason
 import com.foxtrader.app.domain.usecase.stronglevel.LevelSource
+import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
@@ -15,7 +17,14 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,6 +32,10 @@ import javax.inject.Singleton
  * File-backed persistence for the Strong Level indicator:
  * - engine snapshots (levels, POIs, signals, partial bars) per symbol
  * - deduplicated signal records per symbol (plain line format, no extra dependency)
+ * - raw closed M1 history used to rebuild the 75-day window without refetching it
+ *
+ * Files are keyed by symbol and data provider so a provider switch never mixes
+ * two price feeds into one engine state.
  *
  * Runs on the caller's background dispatcher.
  */
@@ -31,18 +44,37 @@ class StrongLevelStorage
     @Inject
     constructor(
         @ApplicationContext context: Context,
+        private val appPreferences: AppPreferences,
     ) : StrongLevelSnapshotStore, StrongLevelSignalStore {
         private val dir: File = File(context.filesDir, "stronglevel").apply { mkdirs() }
         private val signalCache = HashMap<String, LinkedHashMap<String, StrongLevelSignal>>()
 
+        data class CachedHistory(
+            val candles: List<RawM1Candle>,
+            val exhausted: Boolean,
+        )
+
+        private fun providerTag(): String = appPreferences.dataProvider.value.name.lowercase(Locale.ROOT)
+
+        private fun snapshotFile(symbol: String): File =
+            File(dir, "snapshot_${symbol.uppercase()}_${providerTag()}.bin")
+
+        private fun signalsFile(symbol: String): File =
+            File(dir, "signals_${symbol.uppercase()}_${providerTag()}.txt")
+
+        private fun historyFile(symbol: String): File =
+            File(dir, "history_${symbol.uppercase()}_${providerTag()}.bin")
+
+        private fun cacheKey(symbol: String): String = "${symbol.uppercase()}_${providerTag()}"
+
         override fun load(symbol: String): ByteArray? {
-            val file = File(dir, "snapshot_${symbol.uppercase()}.bin")
+            val file = snapshotFile(symbol)
             return if (file.isFile) runCatching { file.readBytes() }.getOrNull() else null
         }
 
         override fun save(symbol: String, bytes: ByteArray) {
-            val file = File(dir, "snapshot_${symbol.uppercase()}.bin")
-            val tmp = File(dir, "snapshot_${symbol.uppercase()}.tmp")
+            val file = snapshotFile(symbol)
+            val tmp = File(dir, "${file.name}.tmp")
             runCatching {
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(file)) {
@@ -52,15 +84,77 @@ class StrongLevelStorage
             }
         }
 
+        /** Raw M1 history saved by the last history build, or null when absent/corrupt. */
+        fun loadHistory(symbol: String): CachedHistory? {
+            val file = historyFile(symbol)
+            if (!file.isFile) return null
+            return runCatching { parseHistory(file) }.getOrNull()
+        }
+
+        fun saveHistory(symbol: String, candles: List<RawM1Candle>, exhausted: Boolean) {
+            if (candles.size > MAX_HISTORY_ROWS) return
+            val file = historyFile(symbol)
+            val tmp = File(dir, "${file.name}.tmp")
+            runCatching {
+                DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { output ->
+                    output.writeInt(HISTORY_MAGIC)
+                    output.writeInt(HISTORY_VERSION)
+                    output.writeBoolean(exhausted)
+                    output.writeInt(candles.size)
+                    for (c in candles) {
+                        output.writeLong(c.timeMs)
+                        output.writeDouble(c.openBid)
+                        output.writeDouble(c.highBid)
+                        output.writeDouble(c.lowBid)
+                        output.writeDouble(c.closeBid)
+                    }
+                }
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    if (!tmp.renameTo(file)) {
+                        tmp.copyTo(file, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }.onFailure { runCatching { tmp.delete() } }
+        }
+
+        private fun parseHistory(file: File): CachedHistory {
+            DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+                require(input.readInt() == HISTORY_MAGIC) { "Bad Strong Level history header." }
+                require(input.readInt() == HISTORY_VERSION) { "Unsupported Strong Level history version." }
+                val exhausted = input.readBoolean()
+                val count = input.readInt()
+                require(count in 0..MAX_HISTORY_ROWS) { "Bad Strong Level history row count." }
+                val out = ArrayList<RawM1Candle>(count)
+                repeat(count) {
+                    val t = input.readLong()
+                    val o = input.readDouble()
+                    val h = input.readDouble()
+                    val l = input.readDouble()
+                    val c = input.readDouble()
+                    require(t > 0L) { "Bad Strong Level history time." }
+                    require(o.isFinite() && h.isFinite() && l.isFinite() && c.isFinite()) {
+                        "Bad Strong Level history price."
+                    }
+                    require(o > 0.0 && h > 0.0 && l > 0.0 && c > 0.0 && h >= l) {
+                        "Impossible Strong Level history candle."
+                    }
+                    out.add(RawM1Candle(t, o, h, l, c))
+                }
+                return CachedHistory(out, exhausted)
+            }
+        }
+
         @Synchronized
         override fun upsert(signals: List<StrongLevelSignal>) {
             signals.groupBy { it.symbol.uppercase() }.forEach { (symbol, list) ->
-                val map = signalCache.getOrPut(symbol) { loadSignals(symbol) }
-                val before = map.keys.toSet()
+                val map = signalCache.getOrPut(cacheKey(symbol)) { loadSignals(symbol) }
+                var changed = false
                 // Dedupe by symbol + touch minute + side; frozen entry/SL/TP never change.
                 for (s in list) {
                     val old = map[s.dedupeKey]
-                    map[s.dedupeKey] = if (old == null) {
+                    val merged = if (old == null) {
                         s
                     } else {
                         old.copy(
@@ -72,20 +166,24 @@ class StrongLevelStorage
                             late = old.late || s.late,
                         )
                     }
+                    if (merged != old) {
+                        map[s.dedupeKey] = merged
+                        changed = true
+                    }
                 }
-                if (map.keys != before || signals.isNotEmpty()) persistSignals(symbol, map)
+                if (changed) persistSignals(symbol, map)
             }
         }
 
         @Synchronized
         override fun all(symbol: String): List<StrongLevelSignal> {
             val key = symbol.uppercase()
-            return signalCache.getOrPut(key) { loadSignals(key) }.values.toList()
+            return signalCache.getOrPut(cacheKey(key)) { loadSignals(key) }.values.toList()
         }
 
         private fun loadSignals(symbol: String): LinkedHashMap<String, StrongLevelSignal> {
             val out = LinkedHashMap<String, StrongLevelSignal>()
-            val file = File(dir, "signals_$symbol.txt")
+            val file = signalsFile(symbol)
             if (!file.isFile) return out
             runCatching {
                 file.forEachLine { line ->
@@ -97,8 +195,15 @@ class StrongLevelStorage
         }
 
         private fun persistSignals(symbol: String, map: Map<String, StrongLevelSignal>) {
-            val file = File(dir, "signals_$symbol.txt")
-            runCatching { file.writeText(map.values.joinToString("\n") { encode(it) }) }
+            val file = signalsFile(symbol)
+            val tmp = File(dir, "${file.name}.tmp")
+            runCatching {
+                tmp.writeText(map.values.joinToString("\n") { encode(it) })
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
         }
 
         private fun encode(s: StrongLevelSignal): String = listOf(
@@ -134,6 +239,12 @@ class StrongLevelStorage
                     late = p[17].toBoolean(),
                 )
             }.getOrNull()
+        }
+
+        private companion object {
+            const val HISTORY_MAGIC = 0x534C4831 // "SLH1"
+            const val HISTORY_VERSION = 1
+            const val MAX_HISTORY_ROWS = 200_000
         }
     }
 
