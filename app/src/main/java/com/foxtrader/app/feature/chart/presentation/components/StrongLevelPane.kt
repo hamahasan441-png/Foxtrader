@@ -3,8 +3,8 @@ package com.foxtrader.app.feature.chart.presentation.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -165,9 +166,17 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
     val signals = if (settings.overlaySignals) state.signals.takeLast(40) else emptyList()
     val allPrices = buildList {
         levels.forEach { add(it.price) }
-        zones.forEach { add(it.low); add(it.high) }
-        signals.forEach { add(it.entry); add(it.sl); add(it.tp) }
+        zones.forEach {
+            add(it.low)
+            add(it.high)
+        }
+        signals.forEach {
+            add(it.entry)
+            add(it.sl)
+            add(it.tp)
+        }
     }
+    var selectedSkip by remember { mutableStateOf<StrongLevelSignal?>(null) }
     if (allPrices.isEmpty()) {
         Text("No levels yet. Waiting for confirmed pivots.", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
         return
@@ -189,9 +198,33 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
             .fillMaxWidth()
             .height(220.dp)
             .background(colors.surfaceStrong, RoundedCornerShape(8.dp))
-            .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp)),
+            .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
+            .pointerInput(signals, minP, maxP, minT, maxT) {
+                detectTapGestures { tap ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+
+                    fun yOf(price: Double): Float =
+                        h * (1f - ((price - minP) / span).toFloat().coerceIn(0f, 1f))
+
+                    fun xOf(t: Long): Float =
+                        w * (((t - minT).toFloat() / spanT).coerceIn(0f, 1f))
+                    val hit = signals.filter { it.status != SignalStatus.OK }
+                        .map { s ->
+                            s to kotlin.math.hypot(
+                                (xOf(s.timeUtcMs) - tap.x).toDouble(),
+                                (yOf(s.entry) - tap.y).toDouble(),
+                            )
+                        }
+                        .filter { it.second <= 24.dp.toPx() }
+                        .minByOrNull { it.second }
+                        ?.first
+                    selectedSkip = hit ?: selectedSkip
+                }
+            },
     ) {
         fun y(price: Double): Float = size.height * (1f - ((price - minP) / span).toFloat().coerceIn(0f, 1f))
+
         fun x(timeMs: Long): Float = size.width * (((timeMs - minT).toFloat() / spanT).coerceIn(0f, 1f))
         // POI zones
         for (z in zones) {
@@ -229,9 +262,13 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
             }
             val path = Path()
             if (s.side == SignalSide.BUY) {
-                path.moveTo(cx, cy - 10f); path.lineTo(cx - 6f, cy + 4f); path.lineTo(cx + 6f, cy + 4f)
+                path.moveTo(cx, cy - 10f)
+                path.lineTo(cx - 6f, cy + 4f)
+                path.lineTo(cx + 6f, cy + 4f)
             } else {
-                path.moveTo(cx, cy + 10f); path.lineTo(cx - 6f, cy - 4f); path.lineTo(cx + 6f, cy - 4f)
+                path.moveTo(cx, cy + 10f)
+                path.lineTo(cx - 6f, cy - 4f)
+                path.lineTo(cx + 6f, cy - 4f)
             }
             path.close()
             drawPath(path, color)
@@ -241,7 +278,13 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
             val outcome = s.exitReason?.name
             if (outcome != null) {
                 val oy = y(s.exitPrice ?: s.entry)
-                val oc = if (outcome == "TP") colors.bullish else if (outcome == "SL") colors.bearish else colors.textSecondary
+                val oc = if (outcome == "TP") {
+                    colors.bullish
+                } else if (outcome == "SL") {
+                    colors.bearish
+                } else {
+                    colors.textSecondary
+                }
                 drawCircle(color = oc, radius = 4f, center = Offset(cx, oy))
             }
         }
@@ -254,6 +297,18 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
             Text("${z.timeframe.label} ${z.type.name}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
         }
     }
+    selectedSkip?.let { s ->
+        Text(
+            "Tap: ${fmtTime(s.timeUtcMs)} ${s.side.name} ${fmt(s.entry)} · ${skipReason(s)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textPrimary,
+        )
+    }
+    Text(
+        "Tap a grey dot to see why that signal was skipped.",
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.textMuted,
+    )
 }
 
 @Composable
@@ -307,14 +362,8 @@ private fun SkippedSignals(signals: List<StrongLevelSignal>) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text("Skipped signals (tap a grey marker / row for the reason)", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
         skipped.forEach { s ->
-            val reason = when (s.status) {
-                SignalStatus.BLACKOUT -> "BLACKOUT · no new entries 20:30–23:29 UTC"
-                SignalStatus.OPPOSING_POI -> "OPPOSING_POI · opposing fresh POI " + (s.poiDistanceAtr?.let { "%.2f ATR".format(it) } ?: "") + " ahead (≤ 3 ATR)"
-                SignalStatus.CONCURRENT -> "CONCURRENT · an earlier accepted signal was still open"
-                SignalStatus.OK -> ""
-            }
             Text(
-                "${fmtTime(s.timeUtcMs)} ${s.side.name} ${fmt(s.entry)} · $reason",
+                "${fmtTime(s.timeUtcMs)} ${s.side.name} ${fmt(s.entry)} · ${skipReason(s)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textMuted,
             )
@@ -438,8 +487,17 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     }
 }
 
+private fun skipReason(s: StrongLevelSignal): String = when (s.status) {
+    SignalStatus.BLACKOUT -> "BLACKOUT · no new entries 20:30–23:29 UTC"
+    SignalStatus.OPPOSING_POI -> "OPPOSING_POI · opposing fresh POI " + (s.poiDistanceAtr?.let { "%.2f ATR".format(it) } ?: "") + " ahead (≤ 3 ATR)"
+    SignalStatus.CONCURRENT -> "CONCURRENT · an earlier accepted signal was still open"
+    SignalStatus.OK -> "OK"
+}
+
 private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)
+
 private fun fmtPlain(v: Double): String = String.format(Locale.US, "%.2f", v)
+
 private fun fmtTime(ms: Long): String =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
 

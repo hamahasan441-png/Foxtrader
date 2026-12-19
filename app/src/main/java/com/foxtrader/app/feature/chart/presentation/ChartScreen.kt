@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ import com.foxtrader.app.feature.chart.presentation.components.ChartPaneStack
 import com.foxtrader.app.feature.chart.presentation.components.ReplayControlBar
 import com.foxtrader.app.feature.calculator.presentation.PositionCalculatorSheet
 import com.foxtrader.app.feature.chart.presentation.components.SymbolPickerDialog
+import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelViewModel
 import com.foxtrader.app.ui.theme.FoxAmber50
 import com.foxtrader.app.ui.theme.FoxBearishText
 import com.foxtrader.app.ui.theme.FoxBullishText
@@ -128,8 +130,12 @@ fun ChartScreen(
     immersive: Boolean = false,
     onToggleImmersive: () -> Unit = {},
     viewModel: ChartViewModel = hiltViewModel(),
+    strongLevelViewModel: StrongLevelViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strongLevelState by strongLevelViewModel.state.collectAsStateWithLifecycle()
+    val strongLevelSettings by strongLevelViewModel.settings.collectAsStateWithLifecycle()
+    LaunchedEffect(state.symbol) { strongLevelViewModel.load(state.symbol) }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -447,6 +453,8 @@ fun ChartScreen(
                             valueAreaLiquidityProfiles = state.valueAreaLiquidityProfiles,
                             amdZones = state.amdZones,
                             nascentKeyLevels = state.nascentKeyLevels,
+                            strongLevelState = strongLevelState,
+                            strongLevelSettings = strongLevelSettings,
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
                             autoFibLevels = state.autoFibLevels,
