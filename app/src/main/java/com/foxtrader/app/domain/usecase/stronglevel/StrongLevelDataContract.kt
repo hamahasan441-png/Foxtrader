@@ -53,7 +53,6 @@ data class AdapterResult(
  * increasing, no duplicates, no impossible bars. Never invents candles.
  */
 object StrongLevelCandleAdapter {
-
     fun adapt(
         symbol: String,
         raw: List<RawM1Candle>,
@@ -78,7 +77,9 @@ object StrongLevelCandleAdapter {
             val utc = if (sourceClockIsUtc) c.timeMs else BrokerTime.brokerToUtcMs(c.timeMs, brokerOffset)
             if (utc == null) {
                 val d = DroppedCandle(c.timeMs, DroppedCandleReason.INVALID_BROKER_TIME)
-                dropped.add(d); dropLog?.onDropped(symbol, d); continue
+                dropped.add(d)
+                dropLog?.onDropped(symbol, d)
+                continue
             }
             val o = price(c.openBid, c.openAsk, useMid)
             val h = price(c.highBid, c.highAsk, useMid)
@@ -88,15 +89,21 @@ object StrongLevelCandleAdapter {
                 o <= 0.0 || h <= 0.0 || l <= 0.0 || cl <= 0.0 || h < l
             if (impossible) {
                 val d = DroppedCandle(c.timeMs, DroppedCandleReason.IMPOSSIBLE_CANDLE)
-                dropped.add(d); dropLog?.onDropped(symbol, d); continue
+                dropped.add(d)
+                dropLog?.onDropped(symbol, d)
+                continue
             }
             if (utc == lastUtc) {
                 val d = DroppedCandle(c.timeMs, DroppedCandleReason.DUPLICATE)
-                dropped.add(d); dropLog?.onDropped(symbol, d); continue
+                dropped.add(d)
+                dropLog?.onDropped(symbol, d)
+                continue
             }
             if (utc < lastUtc) {
                 val d = DroppedCandle(c.timeMs, DroppedCandleReason.OUT_OF_ORDER)
-                dropped.add(d); dropLog?.onDropped(symbol, d); continue
+                dropped.add(d)
+                dropLog?.onDropped(symbol, d)
+                continue
             }
             lastUtc = utc
             out.add(M1Candle(utc, o, h, l, cl))
@@ -141,9 +148,9 @@ object StrongLevelFreshness {
         val dow = z.dayOfWeek.value // 1 = Monday .. 7 = Sunday
         val minute = z.hour * 60 + z.minute
         return when (dow) {
-            5 -> minute < 21 * 60      // Friday closes at 21:00 UTC
-            6 -> false                 // Saturday closed
-            7 -> minute >= 22 * 60     // Sunday opens at 22:00 UTC
+            5 -> minute < 21 * 60 // Friday closes at 21:00 UTC
+            6 -> false // Saturday closed
+            7 -> minute >= 22 * 60 // Sunday opens at 22:00 UTC
             else -> true
         }
     }

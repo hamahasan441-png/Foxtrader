@@ -48,6 +48,8 @@ data class StrongLevelConfig(
     }
 
     companion object {
+        private const val serialVersionUID: Long = 1L
+
         /** Read-only strategy parameters shown in the settings screen. */
         val STRATEGY_DEFAULTS: StrongLevelConfig = StrongLevelConfig()
         const val REWARD_RISK: Double = 3.0
@@ -67,6 +69,7 @@ enum class StrongLevelSymbol(
 
     companion object {
         val DEFAULT: StrongLevelSymbol = XAUUSD
+
         fun fromSymbol(symbol: String): StrongLevelSymbol? =
             entries.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
     }

@@ -9,7 +9,11 @@ data class M1Candle(
     val high: Double,
     val low: Double,
     val close: Double,
-) : Serializable
+) : Serializable {
+    companion object {
+        private const val serialVersionUID: Long = 1L
+    }
+}
 
 enum class LevelSource(val label: String) { D1("D1"), H4("H4") }
 
@@ -45,6 +49,7 @@ data class StrongLevel(
 ) {
     val label: String get() = source.label
     val isArmed: Boolean get() = state == LevelState.ARMED_BUY || state == LevelState.ARMED_SELL
+
     /** Stable identity for "prepare once per level" bookkeeping. */
     val key: String get() = "${source.name}|${kind.name}|$price|$pivotTimeUtcMs|$activeFromUtcMs"
 }
@@ -118,10 +123,15 @@ data class ProvisionalTouch(
 /** Events emitted while feeding closed candles, for UI/notifications/persistence. */
 sealed class StrongLevelEvent {
     data class LevelActivated(val level: StrongLevel) : StrongLevelEvent()
-        data class LevelStateChanged(val level: StrongLevel, val previous: LevelState) : StrongLevelEvent()
+
+    data class LevelStateChanged(val level: StrongLevel, val previous: LevelState) : StrongLevelEvent()
+
     data class PoiActivated(val poi: StrongLevelPoi) : StrongLevelEvent()
+
     data class PoiFirstTouched(val poi: StrongLevelPoi) : StrongLevelEvent()
+
     data class SignalEmitted(val signal: StrongLevelSignal) : StrongLevelEvent()
+
     data class SignalClosed(val signal: StrongLevelSignal) : StrongLevelEvent()
 }
 
@@ -131,14 +141,18 @@ internal const val STRONG_LEVEL_SNAPSHOT_VERSION = 1
 /** History coverage state shown by the indicator panel. */
 sealed class HistoryCoverage {
     data class Insufficient(val days: Double) : HistoryCoverage()
+
     data class Partial(val days: Double) : HistoryCoverage()
+
     data class Full(val days: Double) : HistoryCoverage()
 }
 
 /** Feed state: STALE stops new alerts; UNKNOWN_OFFSET blocks signals until the user sets it. */
 sealed class FeedState {
     data object Live : FeedState()
+
     data object Stale : FeedState()
+
     data class UnknownBrokerOffset(val reason: String) : FeedState()
 }
 

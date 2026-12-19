@@ -18,26 +18,34 @@ data class StrongLevelSettings(
 /** Persistence boundary for engine snapshots (Room/DataStore/file in the app, in-memory in tests). */
 interface StrongLevelSnapshotStore {
     fun load(symbol: String): ByteArray?
+
     fun save(symbol: String, bytes: ByteArray)
 }
 
 /** Persistence boundary for signals. Must deduplicate by symbol + touch minute + side. */
 interface StrongLevelSignalStore {
     fun upsert(signals: List<StrongLevelSignal>)
+
     fun all(symbol: String): List<StrongLevelSignal>
 }
 
 /** Notification boundary: the app maps these onto the existing notification channels. */
 interface StrongLevelNotifier {
     fun prepare(symbol: String, candidate: PrepareCandidate)
+
     fun signal(signal: StrongLevelSignal)
+
     fun closed(signal: StrongLevelSignal)
 }
 
 class InMemoryStrongLevelSnapshotStore : StrongLevelSnapshotStore {
     private val data = HashMap<String, ByteArray>()
+
     override fun load(symbol: String): ByteArray? = data[symbol]?.copyOf()
-    override fun save(symbol: String, bytes: ByteArray) { data[symbol] = bytes.copyOf() }
+
+    override fun save(symbol: String, bytes: ByteArray) {
+        data[symbol] = bytes.copyOf()
+    }
 }
 
 /**
@@ -46,19 +54,25 @@ class InMemoryStrongLevelSnapshotStore : StrongLevelSnapshotStore {
  */
 class InMemoryStrongLevelSignalStore : StrongLevelSignalStore {
     private val byKey = LinkedHashMap<String, StrongLevelSignal>()
+
     override fun upsert(signals: List<StrongLevelSignal>) {
         for (s in signals) {
             val existing = byKey[s.dedupeKey]
-            byKey[s.dedupeKey] = if (existing == null) s else existing.copy(
-                taken = existing.taken || s.taken,
-                exitTimeUtcMs = s.exitTimeUtcMs ?: existing.exitTimeUtcMs,
-                exitPrice = s.exitPrice ?: existing.exitPrice,
-                exitReason = s.exitReason ?: existing.exitReason,
-                rGross = s.rGross ?: existing.rGross,
-                late = existing.late || s.late,
-            )
+            byKey[s.dedupeKey] = if (existing == null) {
+                s
+            } else {
+                existing.copy(
+                    taken = existing.taken || s.taken,
+                    exitTimeUtcMs = s.exitTimeUtcMs ?: existing.exitTimeUtcMs,
+                    exitPrice = s.exitPrice ?: existing.exitPrice,
+                    exitReason = s.exitReason ?: existing.exitReason,
+                    rGross = s.rGross ?: existing.rGross,
+                    late = existing.late || s.late,
+                )
+            }
         }
     }
+
     override fun all(symbol: String): List<StrongLevelSignal> =
         byKey.values.filter { it.symbol == symbol }
 }
@@ -95,7 +109,9 @@ class StrongLevelController(
     private val signalStore: StrongLevelSignalStore = InMemoryStrongLevelSignalStore(),
     private val notifier: StrongLevelNotifier = object : StrongLevelNotifier {
         override fun prepare(symbol: String, candidate: PrepareCandidate) = Unit
+
         override fun signal(signal: StrongLevelSignal) = Unit
+
         override fun closed(signal: StrongLevelSignal) = Unit
     },
     private val clock: () -> Long = { System.currentTimeMillis() },

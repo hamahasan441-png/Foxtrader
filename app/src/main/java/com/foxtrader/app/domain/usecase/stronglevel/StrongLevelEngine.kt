@@ -203,7 +203,10 @@ class StrongLevelEngine internal constructor(
     /** Binary snapshot of the complete engine state (levels, POIs, signals, partial bars). */
     fun snapshotBytes(): ByteArray {
         val bytes = ByteArrayOutputStream()
-        ObjectOutputStream(bytes).use { it.writeInt(STRONG_LEVEL_SNAPSHOT_VERSION); it.writeObject(state) }
+        ObjectOutputStream(bytes).use {
+            it.writeInt(STRONG_LEVEL_SNAPSHOT_VERSION)
+            it.writeObject(state)
+        }
         return bytes.toByteArray()
     }
 
