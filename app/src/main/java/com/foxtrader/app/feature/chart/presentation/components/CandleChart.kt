@@ -82,6 +82,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawSignal
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawValueAreaLiquidityProfiles
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawAmdZones
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawNascentKeyLevels
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawStrongLevelOverlay
 import com.foxtrader.app.domain.usecase.signalintel.AccumulationManipulationDistributionEngine
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawBacktestMarkers
 import com.foxtrader.app.ui.theme.FoxNeutral0
@@ -167,6 +168,8 @@ fun CandleChart(
     valueAreaLiquidityProfiles: List<ValueAreaLiquidityRejectionEngine.ProfileSnapshot> = emptyList(),
     amdZones: List<AccumulationManipulationDistributionEngine.Signal> = emptyList(),
     nascentKeyLevels: List<com.foxtrader.app.domain.usecase.nascent.model.ExternalKeyLevel> = emptyList(),
+    strongLevelState: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState? = null,
+    strongLevelSettings: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings? = null,
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -699,6 +702,22 @@ fun CandleChart(
         if (indicators.amd && amdZones.isNotEmpty() && quality.structureAnnotations) {
             clipRect(right = cw, bottom = ch) {
                 drawAmdZones(amdZones, viewport, cw, ch, amdLabelPaint)
+            }
+        }
+
+        // Strong Level Breakout + POI overlay: levels, fresh POI zones, signals.
+        if (indicators.strongLevel && strongLevelState != null && quality.structureAnnotations) {
+            clipRect(right = cw, bottom = ch) {
+                drawStrongLevelOverlay(
+                    state = strongLevelState,
+                    candles = candles,
+                    viewport = viewport,
+                    cw = cw,
+                    ch = ch,
+                    labelPaint = amdLabelPaint,
+                    settings = strongLevelSettings
+                        ?: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings(),
+                )
             }
         }
 

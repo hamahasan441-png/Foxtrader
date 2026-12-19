@@ -158,6 +158,9 @@ fun IndicatorPanel(
                         StudyItem("Deriv 3m", ChartStudyId.BINARY_3M, toggles.binary3m) { t ->
                             t.copy(binary3m = !t.binary3m)
                         },
+                        StudyItem("Strong Level Breakout + POI", ChartStudyId.STRONG_LEVEL, toggles.strongLevel) { t ->
+                            t.copy(strongLevel = !t.strongLevel)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )
