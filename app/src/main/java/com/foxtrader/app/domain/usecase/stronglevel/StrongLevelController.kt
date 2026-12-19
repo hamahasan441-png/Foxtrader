@@ -94,6 +94,12 @@ data class StrongLevelViewState(
     val partialHistoryBadge: Boolean = coverage is HistoryCoverage.Partial,
     val insufficientData: Boolean = coverage is HistoryCoverage.Insufficient,
     val infoText: String = StrongLevelInfo.TEXT,
+    /** True while the app is loading M1 history. */
+    val historyLoading: Boolean = false,
+    /** Short message when history could not be loaded or the provider has no real M1 data. */
+    val historyError: String? = null,
+    /** Close of the newest closed M1 candle when available. */
+    val lastPrice: Double? = null,
 )
 
 /**
@@ -115,9 +121,13 @@ class StrongLevelController(
         override fun closed(signal: StrongLevelSignal) = Unit
     },
     private val clock: () -> Long = { System.currentTimeMillis() },
-    var settings: StrongLevelSettings = StrongLevelSettings(),
+    settings: StrongLevelSettings = StrongLevelSettings(),
     private val dropLog: StrongLevelDropLog? = null,
 ) {
+    /** Volatile so the UI thread can apply settings while IO work reads them. */
+    @Volatile
+    var settings: StrongLevelSettings = settings
+
     private class Runtime(val symbol: String) {
         var engine: StrongLevelEngine? = null
         var coverage: HistoryCoverage = HistoryCoverage.Insufficient(0.0)
@@ -126,15 +136,17 @@ class StrongLevelController(
         var lastFeedWallMs: Long? = null
         val preparedKeys = HashSet<String>()
         var restoredWithHistory: Boolean = false
+        var ignoreStoredSnapshot: Boolean = false
     }
 
     private val runtimes = HashMap<String, Runtime>()
+    private val lastPersistWallMs = HashMap<String, Long>()
 
     private fun runtime(symbol: String): Runtime = runtimes.getOrPut(symbol.uppercase()) { Runtime(symbol.uppercase()) }
 
     private fun ensureEngine(rt: Runtime): StrongLevelEngine {
         rt.engine?.let { return it }
-        val bytes = snapshotStore.load(rt.symbol)
+        val bytes = if (rt.ignoreStoredSnapshot) null else snapshotStore.load(rt.symbol)
         val engine = if (bytes != null) {
             runCatching { StrongLevelEngine.fromSnapshotBytes(bytes) }.getOrNull()
                 ?: StrongLevelEngine(rt.symbol, config)
@@ -143,7 +155,29 @@ class StrongLevelController(
         }
         if (engine.lastCandleTimeUtcMs != null) rt.restoredWithHistory = true
         rt.engine = engine
+        val first = engine.firstCandleTimeUtcMs
+        val last = engine.lastCandleTimeUtcMs
+        if (first != null && last != null && rt.coverage is HistoryCoverage.Insufficient) {
+            rt.coverage = StrongLevelHistory.coverageSpan(first, last, config)
+        }
         return engine
+    }
+
+    /** First closed M1 candle time held by the engine snapshot, or null. */
+    fun firstHistoryTimeUtcMs(symbol: String): Long? = ensureEngine(runtime(symbol)).firstCandleTimeUtcMs
+
+    /** Last closed M1 candle time processed so far, or null. */
+    fun lastHistoryTimeUtcMs(symbol: String): Long? = ensureEngine(runtime(symbol)).lastCandleTimeUtcMs
+
+    /** Drop the stored engine state so the next load rebuilds it from fresh history. */
+    fun resetHistory(symbol: String) {
+        val rt = runtime(symbol)
+        rt.engine = null
+        rt.ignoreStoredSnapshot = true
+        rt.restoredWithHistory = false
+        rt.coverage = HistoryCoverage.Insufficient(0.0)
+        rt.preparedKeys.clear()
+        lastPersistWallMs.remove(rt.symbol)
     }
 
     private fun symbolAllowed(symbol: String): Boolean {
@@ -177,15 +211,36 @@ class StrongLevelController(
             rt.feedState = FeedState.UnknownBrokerOffset("Set the broker server time offset to calculate UTC levels.")
             return view(symbol)
         }
-        val coverage = StrongLevelHistory.coverage(adapted.candles, config)
+        var engine = ensureEngine(rt)
+        val rawFirst = adapted.candles.firstOrNull()?.timeUtcMs
+        val rawLast = adapted.candles.lastOrNull()?.timeUtcMs
+        val engineFirst = engine.firstCandleTimeUtcMs
+        if (engineFirst != null && rawFirst != null && rawFirst < engineFirst) {
+            // The supplied history starts earlier than the restored state.
+            // Rebuild from the fuller history so older pivots and POIs are computed too.
+            engine = StrongLevelEngine(rt.symbol, config)
+            rt.engine = engine
+            rt.restoredWithHistory = false
+            rt.ignoreStoredSnapshot = true
+            rt.preparedKeys.clear()
+        }
+        // Coverage spans the restored engine history plus the supplied candles,
+        // so a restart with only recent candles keeps the full-history state.
+        val first = listOfNotNull(engine.firstCandleTimeUtcMs, rawFirst).minOrNull()
+        val last = listOfNotNull(engine.lastCandleTimeUtcMs, rawLast).maxOrNull()
+        val coverage = if (first != null && last != null) {
+            StrongLevelHistory.coverageSpan(first, last, config)
+        } else {
+            HistoryCoverage.Insufficient(0.0)
+        }
         rt.coverage = coverage
         rt.feedState = FeedState.Live
-        rt.lastFeedWallMs = clock()
+        val wallNow = clock()
+        rt.lastFeedWallMs = if (rawLast != null) minOf(wallNow, rawLast + 60_000L) else wallNow
         if (!StrongLevelHistory.allowsSignals(coverage)) {
             // INSUFFICIENT_DATA: do not run, no signals.
             return view(symbol)
         }
-        val engine = ensureEngine(rt)
         val wasRestoredWithHistory = rt.restoredWithHistory && engine.lastCandleTimeUtcMs != null
         val lastProcessed = engine.lastCandleTimeUtcMs
         val events = ArrayList<StrongLevelEvent>()
@@ -197,7 +252,7 @@ class StrongLevelController(
         val emitted = events.filterIsInstance<StrongLevelEvent.SignalEmitted>().map { it.signal }
         if (late) emitted.forEach { engine.markLate(it.timeUtcMs, it.side) }
         val finalSignals = engine.signals()
-        persist(rt, engine, finalSignals)
+        persist(rt, engine, finalSignals, force = true, nowWallMs = wallNow)
         dispatchAlerts(rt, events, finalSignals, allowPrepare = false)
         return view(symbol)
     }
@@ -213,8 +268,7 @@ class StrongLevelController(
         nowWallMs: Long = clock(),
     ): StrongLevelViewState {
         val rt = runtime(symbol)
-        val def = StrongLevelSymbol.fromSymbol(symbol) ?: return view(symbol)
-        if (def !in settings.symbols) return view(symbol)
+        StrongLevelSymbol.fromSymbol(symbol) ?: return view(symbol)
         val adapted = StrongLevelCandleAdapter.adapt(rt.symbol, listOf(raw), brokerOffset, sourceClockIsUtc, dropLog)
         rt.priceBasis = adapted.priceBasis
         if (adapted.offsetUnknown) {
@@ -231,7 +285,7 @@ class StrongLevelController(
         if (last != null && candle.timeUtcMs <= last) return view(symbol)
         val events = engine.feedClosedCandle(candle)
         val finalSignals = engine.signals()
-        persist(rt, engine, finalSignals)
+        persist(rt, engine, finalSignals, force = events.isNotEmpty(), nowWallMs = nowWallMs)
         dispatchAlerts(rt, events, finalSignals, allowPrepare = true)
         return view(symbol)
     }
@@ -278,15 +332,25 @@ class StrongLevelController(
             signals = signals,
             openSignal = engine?.openSignal(),
             currentAtr = engine?.currentAtr ?: Double.NaN,
+            lastPrice = engine?.lastClose?.takeIf { it.isFinite() },
         )
     }
 
     /** Stored signals (deduplicated) for the signal history. */
     fun storedSignals(symbol: String): List<StrongLevelSignal> = signalStore.all(symbol.uppercase())
 
-    private fun persist(rt: Runtime, engine: StrongLevelEngine, signals: List<StrongLevelSignal>) {
-        snapshotStore.save(rt.symbol, engine.snapshotBytes())
-        signalStore.upsert(signals)
+    private fun persist(
+        rt: Runtime,
+        engine: StrongLevelEngine,
+        signals: List<StrongLevelSignal>,
+        force: Boolean = false,
+        nowWallMs: Long = clock(),
+    ) {
+        val previous = lastPersistWallMs[rt.symbol]
+        if (!force && previous != null && nowWallMs - previous < SNAPSHOT_SAVE_INTERVAL_MS) return
+        lastPersistWallMs[rt.symbol] = nowWallMs
+        runCatching { snapshotStore.save(rt.symbol, engine.snapshotBytes()) }
+        runCatching { signalStore.upsert(signals) }
     }
 
     private fun dispatchAlerts(
@@ -308,12 +372,15 @@ class StrongLevelController(
                     // Do not send an entry alert for a signal older than 2 minutes.
                     if (now - s.timeUtcMs > ENTRY_ALERT_MAX_AGE_MS) continue
                     if (isEntryAlertBlocked(rt)) continue
-                    notifier.signal(s)
+                    runCatching { notifier.signal(s) }
                 }
                 is StrongLevelEvent.SignalClosed -> {
                     if (!settings.closedNotifications) continue
                     val s = finalSignals.firstOrNull { it.timeUtcMs == event.signal.timeUtcMs && it.side == event.signal.side } ?: event.signal
-                    notifier.closed(s)
+                    val exitMs = s.exitTimeUtcMs ?: continue
+                    // Old closes replayed while loading history must not alert.
+                    if (now - exitMs > ENTRY_ALERT_MAX_AGE_MS) continue
+                    runCatching { notifier.closed(s) }
                 }
                 else -> Unit
             }
@@ -323,7 +390,7 @@ class StrongLevelController(
             if (engine.openSignal() == null) {
                 val candidate = engine.prepareCandidate()
                 if (candidate != null && rt.preparedKeys.add(candidate.key)) {
-                    notifier.prepare(rt.symbol, candidate)
+                    runCatching { notifier.prepare(rt.symbol, candidate) }
                 }
             }
         }
@@ -335,6 +402,7 @@ class StrongLevelController(
 
     companion object {
         const val ENTRY_ALERT_MAX_AGE_MS = 2 * 60_000L
+        private const val SNAPSHOT_SAVE_INTERVAL_MS = 5 * 60_000L
 
         /** Live result in R for a signal: realised R after exit, or mark-to-market R while open. */
         fun liveResultR(signal: StrongLevelSignal, currentPrice: Double? = null): Double? {

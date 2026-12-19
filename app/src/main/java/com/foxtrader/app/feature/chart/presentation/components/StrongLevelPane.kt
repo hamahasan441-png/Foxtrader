@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -51,6 +54,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import com.foxtrader.app.domain.usecase.stronglevel.SymbolContractSpec
+import com.foxtrader.app.feature.chart.presentation.ChartDimens
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelViewModel
 import com.foxtrader.app.ui.theme.FoxTheme
 import kotlinx.coroutines.delay
@@ -58,6 +62,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Chart study pane for "Strong Level Breakout + POI".
@@ -85,6 +90,8 @@ fun StrongLevelPane(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(max = ChartDimens.paneMaxHeight)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -107,11 +114,44 @@ fun StrongLevelPane(
             Text("Indicator is off in settings.", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
             return@Column
         }
-        if (state.insufficientData) {
+        val currentSymbol = StrongLevelSymbol.fromSymbol(state.symbol)
+        if (currentSymbol != null && !state.enabled) {
             Text(
-                "INSUFFICIENT_DATA · need at least 15 days of real M1 history. No signals.",
+                "${state.symbol} is not enabled for Strong Level yet. Enable it to draw levels and signals on the chart and allow alerts.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.bearishText,
+            )
+            Button(onClick = { viewModel.toggleSymbol(currentSymbol) }) {
+                Text("Enable Strong Level for ${currentSymbol.label}")
+            }
+        }
+        if (state.insufficientData) {
+            if (state.historyLoading) {
+                val days = (state.coverage as? HistoryCoverage.Insufficient)?.days ?: 0.0
+                Text(
+                    if (days > 0.0) {
+                        "Loading M1 history (up to 75 days)… ${"%.1f".format(Locale.US, days)} days so far."
+                    } else {
+                        "Loading M1 history (up to 75 days)…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            } else {
+                Text(
+                    "INSUFFICIENT_DATA · need at least 15 days of real M1 history. No signals.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.bearishText,
+                )
+                state.historyError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = colors.bearishText)
+                }
+            }
+            InfoPanel(state)
+            StrongLevelSettingsSection(
+                settings = settings,
+                onUpdate = viewModel::updateSettings,
+                onToggleSymbol = viewModel::toggleSymbol,
             )
             return@Column
         }
@@ -149,7 +189,9 @@ private fun StatusBadges(state: StrongLevelViewState) {
             is FeedState.Live -> add("feed live")
         }
         state.priceBasis?.let { add(it.label) }
+        if (state.historyLoading) add("loading M1 history (up to 75 days)…")
         if (state.currentAtr.isFinite()) add("M15 ATR ${"%.2f".format(state.currentAtr)}")
+        state.historyError?.let { add(it) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         rows.forEach { line ->
@@ -161,9 +203,23 @@ private fun StatusBadges(state: StrongLevelViewState) {
 @Composable
 private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: StrongLevelSettings) {
     val colors = FoxTheme.colors
-    val levels = if (settings.overlayLevels) state.levels.filter { it.state != LevelState.EXPIRED } else emptyList()
+    val activeLevels = if (settings.overlayLevels) {
+        state.levels.filter { it.state == LevelState.ACTIVE || it.isArmed }
+    } else {
+        emptyList()
+    }
     val zones = if (settings.overlayPois) state.pois.filter { it.freshAtEnd }.takeLast(20) else emptyList()
     val signals = if (settings.overlaySignals) state.signals.takeLast(40) else emptyList()
+    val refPrice = signals.lastOrNull { it.status == SignalStatus.OK }?.entry
+        ?: zones.lastOrNull()?.let { (it.low + it.high) / 2.0 }
+        ?: state.lastPrice?.takeIf { it.isFinite() }
+        ?: activeLevels.lastOrNull()?.price
+    val atr = state.currentAtr.takeIf { it.isFinite() && it > 0.0 }
+    val levels = if (refPrice != null && atr != null) {
+        activeLevels.filter { abs(it.price - refPrice) <= 12.0 * atr }.ifEmpty { activeLevels.takeLast(12) }
+    } else {
+        activeLevels.takeLast(20)
+    }
     val allPrices = buildList {
         levels.forEach { add(it.price) }
         zones.forEach {
@@ -189,8 +245,10 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
         zones.forEach { add(it.activeFromUtcMs) }
         signals.forEach { add(it.timeUtcMs) }
     }
-    val minT = times.minOrNull() ?: 0L
-    val maxT = (times.maxOrNull() ?: 1L).coerceAtLeast(minT + 60_000L)
+    val rawMinT = times.minOrNull() ?: 0L
+    val maxT = (times.maxOrNull() ?: 1L).coerceAtLeast(rawMinT + 60_000L)
+    // Focus the preview on the recent two weeks so old levels do not squeeze signals.
+    val minT = maxOf(rawMinT, maxT - 14L * 24L * 60L * 60L * 1000L)
     val spanT = (maxT - minT).toFloat().coerceAtLeast(1f)
 
     Canvas(
@@ -328,7 +386,7 @@ private fun SignalCard(state: StrongLevelViewState, priceBasisLabel: String?) {
         } else {
             val tz = ZoneId.systemDefault()
             val time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(tz).format(Instant.ofEpochMilli(signal.timeUtcMs))
-            val liveR = StrongLevelController.liveResultR(signal)
+            val liveR = StrongLevelController.liveResultR(signal, state.lastPrice)
             Text(
                 "${signal.symbol} · ${signal.side.name} · ${if (state.openSignal != null) "OPEN" else signal.exitReason?.name ?: "WAITING"}",
                 style = MaterialTheme.typography.labelMedium,

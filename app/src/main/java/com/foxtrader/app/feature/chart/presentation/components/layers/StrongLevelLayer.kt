@@ -104,6 +104,15 @@ internal fun DrawScope.drawStrongLevelOverlay(
         drawContext.canvas.nativeCanvas.drawText(text, left, baseline, labelPaint)
     }
 
+    // Skip labels that would overlap a label already drawn at almost the same height.
+    val drawnLabelYs = ArrayList<Float>()
+    fun drawLabelIfFree(text: String, x: Float, y: Float, color: Color) {
+        val spacing = labelPaint.textSize + 2f * scale
+        if (drawnLabelYs.any { kotlin.math.abs(it - y) < spacing }) return
+        drawLabel(text, x, y, color)
+        drawnLabelYs.add(y)
+    }
+
     // ---- Fresh POI zones near the visible price range ----
     if (settings.overlayPois) {
         for (z in state.pois) {
@@ -123,7 +132,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
             drawRect(color = color.copy(alpha = 0.12f), topLeft = Offset(left, topC), size = size)
             drawRect(color = color.copy(alpha = 0.55f), topLeft = Offset(left, topC), size = size, style = Stroke(width = 1f))
             if (bottomC - topC >= labelPaint.textSize + 4f * scale) {
-                drawLabel(poiText(z), left + 3f * scale, topC + labelPaint.textSize + 2f * scale, color)
+                drawLabelIfFree(poiText(z), left + 3f * scale, topC + labelPaint.textSize + 2f * scale, color)
             }
         }
     }
@@ -132,7 +141,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
     if (settings.overlayLevels) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(8f * scale, 5f * scale))
         for (l in state.levels) {
-            if (l.state == LevelState.EXPIRED) continue
+            if (l.state != LevelState.ACTIVE && !l.isArmed) continue
             if (l.price < lo - pad || l.price > hi + pad) continue
             val y = viewport.yForPrice(l.price, ch)
             if (!y.isFinite() || y < 0f || y > ch) continue
@@ -148,7 +157,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
                     pathEffect = dash,
                 )
                 val side = if (l.state == LevelState.ARMED_BUY) "ARMED BUY" else "ARMED SELL"
-                drawLabel("${l.source.label} $side ${formatPrice(l.price)}", left + 3f * scale, y, Color.White)
+                drawLabelIfFree("${l.source.label} $side ${formatPrice(l.price)}", left + 3f * scale, y, Color.White)
             } else {
                 drawLine(
                     color = color.copy(alpha = 0.65f),
@@ -156,7 +165,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
                     end = Offset(cw, y),
                     strokeWidth = 1.0f * scale,
                 )
-                drawLabel("${l.source.label} ${formatPrice(l.price)}", left + 3f * scale, y, color)
+                drawLabelIfFree("${l.source.label} ${formatPrice(l.price)}", left + 3f * scale, y, color)
             }
         }
     }

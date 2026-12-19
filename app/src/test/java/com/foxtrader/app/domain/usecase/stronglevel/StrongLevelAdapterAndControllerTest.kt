@@ -357,4 +357,83 @@ class StrongLevelAdapterAndControllerTest {
         val skipped = s.copy(status = SignalStatus.BLACKOUT, taken = false, rGross = null)
         assertNull(StrongLevelController.liveResultR(skipped, 3994.0))
     }
+
+    // ------------------------------------------------------------------ history restore / rebuild / alerts
+
+    @Test
+    fun restoredSnapshotKeepsCoverageWithOnlyRecentCandles() {
+        val raw80 = syntheticRaw(80)
+        val snapshots = InMemoryStrongLevelSnapshotStore()
+        val clock = { raw80.last().timeMs + 60_000L }
+        val first = StrongLevelController(snapshotStore = snapshots, clock = clock)
+        val full = first.loadHistory("XAUUSD", raw80, BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        assertTrue(StrongLevelHistory.allowsSignals(full.coverage))
+
+        // Restart with only the newest ~1,000 candles (about one day).
+        val second = StrongLevelController(snapshotStore = snapshots, clock = clock)
+        val recent = second.loadHistory("XAUUSD", raw80.takeLast(1000), BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        assertFalse("restored snapshot keeps full-history coverage", recent.insufficientData)
+        assertEquals(full.levels.size, recent.levels.size)
+        assertEquals(full.signals.size, recent.signals.size)
+    }
+
+    @Test
+    fun earlierHistoryRebuildsRestoredEngine() {
+        val raw80 = syntheticRaw(80)
+        val all = StrongLevelCandleAdapter.adapt("XAUUSD", raw80, BrokerOffset.Fixed(0), sourceClockIsUtc = true).candles
+        val expected = StrongLevelEngine("XAUUSD", StrongLevelConfig())
+        expected.feedClosedCandles(all)
+
+        val snapshots = InMemoryStrongLevelSnapshotStore()
+        val clock = { raw80.last().timeMs + 60_000L }
+        // First run stores only the newest ~40 days.
+        val tailStart = all.last().timeUtcMs - 40L * 86_400_000L
+        val tail = raw80.filter { it.timeMs >= tailStart }
+        val first = StrongLevelController(snapshotStore = snapshots, clock = clock)
+        val partial = first.loadHistory("XAUUSD", tail, BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        assertTrue(StrongLevelHistory.allowsSignals(partial.coverage))
+
+        // Second run supplies the full 80-day history: the engine must rebuild from it.
+        val second = StrongLevelController(snapshotStore = snapshots, clock = clock)
+        val rebuilt = second.loadHistory("XAUUSD", raw80, BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        assertEquals(expected.levels().size, rebuilt.levels.size)
+        assertEquals(expected.signals().size, rebuilt.signals.size)
+    }
+
+    @Test
+    fun historicalClosedSignalsDoNotAlertOnLoad() {
+        val raw80 = syntheticRaw(80)
+        val notifier = RecordingNotifier()
+        val now = raw80.last().timeMs + 60_000L
+        val controller = StrongLevelController(notifier = notifier, clock = { now })
+        val view = controller.loadHistory("XAUUSD", raw80, BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        assertTrue(view.signals.any { it.exitReason != null })
+        assertTrue("no entry alerts for old history", notifier.signals.isEmpty())
+        assertTrue("no closed alerts for old history", notifier.closed.isEmpty())
+        assertTrue("no prepare alerts on history load", notifier.prepares.isEmpty())
+    }
+
+    @Test
+    fun liveCloseStillAlerts() {
+        val raw80 = syntheticRaw(80)
+        val all = StrongLevelCandleAdapter.adapt("XAUUSD", raw80, BrokerOffset.Fixed(0), sourceClockIsUtc = true).candles
+        val full = StrongLevelEngine("XAUUSD", StrongLevelConfig())
+        full.feedClosedCandles(all)
+        val closedSignal = full.signals().first {
+            it.exitReason != null && it.timeUtcMs - all[0].timeUtcMs >= 20L * 86_400_000L
+        }
+        val exitIndex = all.indexOfFirst { it.timeUtcMs == closedSignal.exitTimeUtcMs }
+        val notifier = RecordingNotifier()
+        var now = all[exitIndex - 5].timeUtcMs
+        val controller = StrongLevelController(notifier = notifier, clock = { now })
+        controller.loadHistory("XAUUSD", raw80.take(exitIndex - 5), BrokerOffset.Fixed(0), sourceClockIsUtc = true)
+        for (i in (exitIndex - 5)..exitIndex) {
+            now = all[i].timeUtcMs
+            controller.onLiveCandle("XAUUSD", raw80[i], BrokerOffset.Fixed(0), sourceClockIsUtc = true, nowWallMs = now)
+        }
+        assertTrue(
+            "live close alert fires",
+            notifier.closed.any { it.timeUtcMs == closedSignal.timeUtcMs && it.side == closedSignal.side },
+        )
+    }
 }

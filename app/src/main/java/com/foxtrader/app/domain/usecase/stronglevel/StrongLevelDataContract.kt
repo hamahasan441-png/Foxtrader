@@ -128,7 +128,18 @@ object StrongLevelHistory {
     }
 
     fun coverage(candles: List<M1Candle>, config: StrongLevelConfig = StrongLevelConfig()): HistoryCoverage {
-        val days = spanDays(candles)
+        if (candles.isEmpty()) return HistoryCoverage.Insufficient(0.0)
+        return coverageSpan(candles.first().timeUtcMs, candles.last().timeUtcMs, config)
+    }
+
+    /** Coverage from the first and last closed M1 candle time (UTC ms). */
+    fun coverageSpan(
+        firstTimeUtcMs: Long,
+        lastTimeUtcMs: Long,
+        config: StrongLevelConfig = StrongLevelConfig(),
+    ): HistoryCoverage {
+        if (lastTimeUtcMs < firstTimeUtcMs) return HistoryCoverage.Insufficient(0.0)
+        val days = ((lastTimeUtcMs - firstTimeUtcMs).toDouble() + 60_000.0) / DAY_MS
         return when {
             days < config.minHistoryDays -> HistoryCoverage.Insufficient(days)
             days < config.fullHistoryDays -> HistoryCoverage.Partial(days)

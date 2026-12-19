@@ -41,6 +41,12 @@ class StrongLevelEngine internal constructor(
     /** Time of the last candle fed, or null before the first candle. */
     val lastCandleTimeUtcMs: Long? get() = if (state.candleCount == 0) null else state.lastTimeMs
 
+    /** Time of the first candle fed, or null before the first candle. */
+    val firstCandleTimeUtcMs: Long? get() = if (state.candleCount == 0) null else state.times.firstOrNull()
+
+    /** Close of the newest closed candle, or NaN before the first candle. */
+    val lastClose: Double get() = state.pending?.close ?: Double.NaN
+
     /** U = Wilder ATR(14) of the last completed M15 bar. NaN before the first one. */
     val currentAtr: Double get() = state.m15.atr ?: Double.NaN
 
