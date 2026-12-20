@@ -115,6 +115,76 @@ object StrongLevelCandleAdapter {
         if (useMid && ask != null) (bid + ask) / 2.0 else bid
 }
 
+/**
+ * Decides which feed candles are closed and safe to give the engine.
+ *
+ * A minute candle is closed when the same series already holds a newer candle
+ * (the feed has moved on), or when its minute ended at least [DEFAULT_GRACE_MS]
+ * ago on the device clock. The newest candle is never trusted on the device
+ * clock alone: a clock that runs a few seconds fast would otherwise feed a
+ * still-forming candle, and the engine never revisits a candle it consumed.
+ */
+object StrongLevelClosedCandles {
+    const val CANDLE_MS: Long = 60_000L
+    const val DEFAULT_GRACE_MS: Long = 10_000L
+
+    fun <T> select(
+        candles: List<T>,
+        nowMs: Long,
+        graceMs: Long = DEFAULT_GRACE_MS,
+        openTimeMs: (T) -> Long,
+    ): List<T> {
+        if (candles.isEmpty()) return emptyList()
+        var newest = Long.MIN_VALUE
+        for (c in candles) newest = maxOf(newest, openTimeMs(c))
+        return candles.filter { c ->
+            val t = openTimeMs(c)
+            t > 0L && (t < newest || t + CANDLE_MS + graceMs <= nowMs)
+        }
+    }
+
+    /** Open time of the newest minute that ended at least [graceMs] before [nowMs]. */
+    fun lastSurelyClosedOpenTime(nowMs: Long, graceMs: Long = DEFAULT_GRACE_MS): Long =
+        Math.floorDiv(nowMs - graceMs, CANDLE_MS) * CANDLE_MS - CANDLE_MS
+}
+
+/**
+ * The signal history shown to the user: every signal ever recorded, never removed.
+ *
+ * A signal's first record wins for everything that was shown: time, side, level,
+ * status, taken, entry, SL and TP. Its exit is also kept once recorded. A newer
+ * copy of the same signal (same symbol, touch minute and side) can only add an
+ * outcome that was still missing for a taken signal, or the LATE flag. This
+ * keeps old signals fixed even when the engine is rebuilt from a longer or
+ * corrected history.
+ */
+object StrongLevelSignalHistory {
+    fun mergeRecord(first: StrongLevelSignal, update: StrongLevelSignal): StrongLevelSignal {
+        val withExit = if (first.taken && first.exitReason == null && update.exitReason != null) {
+            first.copy(
+                exitTimeUtcMs = update.exitTimeUtcMs,
+                exitPrice = update.exitPrice,
+                exitReason = update.exitReason,
+                rGross = update.rGross,
+            )
+        } else {
+            first
+        }
+        return if (update.late && !withExit.late) withExit.copy(late = true) else withExit
+    }
+
+    /** Stored records plus the engine's signals, ordered by touch minute (SELL before BUY). */
+    fun merge(stored: List<StrongLevelSignal>, engine: List<StrongLevelSignal>): List<StrongLevelSignal> {
+        val byKey = LinkedHashMap<String, StrongLevelSignal>()
+        for (s in stored) byKey.putIfAbsent(s.dedupeKey, s)
+        for (s in engine) {
+            val old = byKey[s.dedupeKey]
+            byKey[s.dedupeKey] = if (old == null) s else mergeRecord(old, s)
+        }
+        return byKey.values.sortedWith(compareBy({ it.timeUtcMs }, { if (it.side == SignalSide.SELL) 0 else 1 }))
+    }
+}
+
 /** History coverage checks (section 6). */
 object StrongLevelHistory {
     private const val DAY_MS = 86_400_000.0

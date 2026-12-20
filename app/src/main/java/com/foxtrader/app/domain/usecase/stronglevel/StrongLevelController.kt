@@ -50,7 +50,7 @@ class InMemoryStrongLevelSnapshotStore : StrongLevelSnapshotStore {
 
 /**
  * In-memory signal store. Deduplicates by symbol + touch minute + side and
- * never changes a stored signal's time, side, entry, SL or TP.
+ * never changes what a stored signal showed (see [StrongLevelSignalHistory]).
  */
 class InMemoryStrongLevelSignalStore : StrongLevelSignalStore {
     private val byKey = LinkedHashMap<String, StrongLevelSignal>()
@@ -58,18 +58,7 @@ class InMemoryStrongLevelSignalStore : StrongLevelSignalStore {
     override fun upsert(signals: List<StrongLevelSignal>) {
         for (s in signals) {
             val existing = byKey[s.dedupeKey]
-            byKey[s.dedupeKey] = if (existing == null) {
-                s
-            } else {
-                existing.copy(
-                    taken = existing.taken || s.taken,
-                    exitTimeUtcMs = s.exitTimeUtcMs ?: existing.exitTimeUtcMs,
-                    exitPrice = s.exitPrice ?: existing.exitPrice,
-                    exitReason = s.exitReason ?: existing.exitReason,
-                    rGross = s.rGross ?: existing.rGross,
-                    late = existing.late || s.late,
-                )
-            }
+            byKey[s.dedupeKey] = if (existing == null) s else StrongLevelSignalHistory.mergeRecord(existing, s)
         }
     }
 
@@ -188,7 +177,8 @@ class StrongLevelController(
     /**
      * Load (or refresh) the M1 history for [symbol] and process every candle
      * that is newer than the persisted state. Missing candles are processed in
-     * order; signals found this way are marked LATE and get no late entry alert.
+     * order; signals found this way are marked LATE, and only one confirmed
+     * within the last 2 minutes still gets an entry alert.
      *
      * [raw] must contain the full available M1 history (up to 75 calendar days).
      */
@@ -215,7 +205,11 @@ class StrongLevelController(
         val rawFirst = adapted.candles.firstOrNull()?.timeUtcMs
         val rawLast = adapted.candles.lastOrNull()?.timeUtcMs
         val engineFirst = engine.firstCandleTimeUtcMs
+        // New signals that a rebuild finds inside the span the old engine already covered
+        // were never available live: they are flagged LATE (old ones stay as recorded).
+        var rebuiltOverUtcMs: Long? = null
         if (engineFirst != null && rawFirst != null && rawFirst < engineFirst) {
+            rebuiltOverUtcMs = engineFirst
             // The supplied history starts earlier than the restored state.
             // Rebuild from the fuller history so older pivots and POIs are computed too.
             engine = StrongLevelEngine(rt.symbol, config)
@@ -243,17 +237,24 @@ class StrongLevelController(
         }
         val wasRestoredWithHistory = rt.restoredWithHistory && engine.lastCandleTimeUtcMs != null
         val lastProcessed = engine.lastCandleTimeUtcMs
-        val events = ArrayList<StrongLevelEvent>()
+        val knownBefore = storedByKey(rt.symbol)
+        val events = ArrayList<TimedEvent>()
+        val fed = ArrayList<M1Candle>()
         for (candle in adapted.candles) {
             if (lastProcessed != null && candle.timeUtcMs <= lastProcessed) continue
-            events.addAll(engine.feedClosedCandle(candle))
+            val confirmedAt = candle.timeUtcMs + StrongLevelEngine.MINUTE_MS
+            engine.feedClosedCandle(candle).forEach { events.add(TimedEvent(it, confirmedAt)) }
+            fed.add(candle)
         }
         val late = markMissingAsLate || wasRestoredWithHistory
-        val emitted = events.filterIsInstance<StrongLevelEvent.SignalEmitted>().map { it.signal }
-        if (late) emitted.forEach { engine.markLate(it.timeUtcMs, it.side) }
-        val finalSignals = engine.signals()
-        persist(rt, engine, finalSignals, force = true, nowWallMs = wallNow)
-        dispatchAlerts(rt, events, finalSignals, allowPrepare = false)
+        events.map { it.event }.filterIsInstance<StrongLevelEvent.SignalEmitted>().forEach {
+            val s = it.signal
+            val backfilled = rebuiltOverUtcMs != null && s.timeUtcMs >= rebuiltOverUtcMs && s.dedupeKey !in knownBefore
+            if (late || backfilled) engine.markLate(s.timeUtcMs, s.side)
+        }
+        persist(rt, engine, engine.signals(), force = true, nowWallMs = wallNow)
+        resolveOrphanedTrades(rt, engine, fed, events)
+        dispatchAlerts(rt, events, knownBefore, allowPrepare = false)
         return view(symbol)
     }
 
@@ -275,18 +276,21 @@ class StrongLevelController(
             rt.feedState = FeedState.UnknownBrokerOffset("Set the broker server time offset to calculate UTC levels.")
             return view(symbol)
         }
-        // A delivered candle proves the feed is alive.
+        // A delivered candle proves the feed is alive: clear STALE right away, so the
+        // alert for the candle that ends a quiet spell is not swallowed.
         rt.lastFeedWallMs = nowWallMs
-        if (rt.feedState is FeedState.UnknownBrokerOffset) rt.feedState = FeedState.Live
+        rt.feedState = FeedState.Live
         val candle = adapted.candles.firstOrNull() ?: return view(symbol)
         if (!StrongLevelHistory.allowsSignals(rt.coverage)) return view(symbol)
         val engine = ensureEngine(rt)
         val last = engine.lastCandleTimeUtcMs
         if (last != null && candle.timeUtcMs <= last) return view(symbol)
-        val events = engine.feedClosedCandle(candle)
-        val finalSignals = engine.signals()
-        persist(rt, engine, finalSignals, force = events.isNotEmpty(), nowWallMs = nowWallMs)
-        dispatchAlerts(rt, events, finalSignals, allowPrepare = true)
+        val knownBefore = storedByKey(rt.symbol)
+        val confirmedAt = candle.timeUtcMs + StrongLevelEngine.MINUTE_MS
+        val events = engine.feedClosedCandle(candle).mapTo(ArrayList()) { TimedEvent(it, confirmedAt) }
+        persist(rt, engine, engine.signals(), force = events.isNotEmpty(), nowWallMs = nowWallMs)
+        resolveOrphanedTrades(rt, engine, listOf(candle), events)
+        dispatchAlerts(rt, events, knownBefore, allowPrepare = true)
         return view(symbol)
     }
 
@@ -312,13 +316,23 @@ class StrongLevelController(
         return runtimes[symbol.uppercase()]?.engine?.provisionalTouch(livePrice)
     }
 
-    /** Current read model for [symbol]. */
+    /**
+     * Current read model for [symbol]. Signals are the full recorded history
+     * (persisted store plus engine), so a signal stays on the chart after a
+     * restart or an engine rebuild exactly as it was first shown.
+     */
     fun view(symbol: String): StrongLevelViewState {
         val key = symbol.uppercase()
         val rt = runtimes[key]
         val def = StrongLevelSymbol.fromSymbol(key)
         val engine = rt?.engine
-        val signals = engine?.signals() ?: emptyList()
+        val signals = if (def == null) {
+            emptyList()
+        } else {
+            StrongLevelSignalHistory.merge(storedSignalsOrEmpty(key), engine?.signals() ?: emptyList())
+        }
+        val engineOpen = engine?.openSignal()
+        val openSignal = engineOpen?.let { open -> signals.firstOrNull { it.dedupeKey == open.dedupeKey } ?: open }
         return StrongLevelViewState(
             symbol = key,
             supportedSymbol = def != null,
@@ -330,7 +344,7 @@ class StrongLevelController(
             levels = engine?.levels() ?: emptyList(),
             pois = engine?.pois() ?: emptyList(),
             signals = signals,
-            openSignal = engine?.openSignal(),
+            openSignal = openSignal,
             currentAtr = engine?.currentAtr ?: Double.NaN,
             lastPrice = engine?.lastClose?.takeIf { it.isFinite() },
         )
@@ -353,33 +367,96 @@ class StrongLevelController(
         runCatching { signalStore.upsert(signals) }
     }
 
+    /** An engine event and the time it became known: the close of the candle that produced it. */
+    private class TimedEvent(val event: StrongLevelEvent, val confirmedAtUtcMs: Long)
+
+    private fun storedSignalsOrEmpty(symbol: String): List<StrongLevelSignal> =
+        runCatching { signalStore.all(symbol) }.getOrDefault(emptyList())
+
+    private fun storedByKey(symbol: String): Map<String, StrongLevelSignal> =
+        storedSignalsOrEmpty(symbol).associateBy { it.dedupeKey }
+
+    /**
+     * A stored, accepted signal can be left open with no engine tracking it, when
+     * the engine was rebuilt from a longer or corrected history that no longer
+     * takes that trade. Close it on the candles just fed with the same exit rule
+     * the engine uses, so it does not stay open on the chart forever.
+     */
+    private fun resolveOrphanedTrades(
+        rt: Runtime,
+        engine: StrongLevelEngine,
+        fed: List<M1Candle>,
+        events: MutableList<TimedEvent>,
+    ) {
+        if (fed.isEmpty()) return
+        val engineByKey = engine.signals().associateBy { it.dedupeKey }
+        val engineOpenKey = engine.openSignal()?.dedupeKey
+        val history = StrongLevelSignalHistory.merge(storedSignalsOrEmpty(rt.symbol), engineByKey.values.toList())
+        val resolved = ArrayList<StrongLevelSignal>()
+        for (s in history) {
+            if (s.status != SignalStatus.OK || !s.taken || s.exitReason != null) continue
+            if (s.dedupeKey == engineOpenKey) continue
+            if (engineByKey[s.dedupeKey]?.taken == true) continue
+            for (candle in fed) {
+                if (candle.timeUtcMs <= s.timeUtcMs) continue
+                val exit = StrongLevelEngine.exitOnCandle(
+                    side = s.side,
+                    signalTimeUtcMs = s.timeUtcMs,
+                    sl = s.sl,
+                    tp = s.tp,
+                    candle = candle,
+                    afterEntryCandle = true,
+                    maxHoldMinutes = config.maxHoldMinutes,
+                ) ?: continue
+                val d = if (s.side == SignalSide.BUY) 1.0 else -1.0
+                val closed = s.copy(
+                    exitTimeUtcMs = candle.timeUtcMs,
+                    exitPrice = exit.price,
+                    exitReason = exit.reason,
+                    rGross = d * (exit.price - s.entry) / (config.slAtr * s.atr),
+                )
+                resolved.add(closed)
+                events.add(TimedEvent(StrongLevelEvent.SignalClosed(closed), candle.timeUtcMs + StrongLevelEngine.MINUTE_MS))
+                break
+            }
+        }
+        if (resolved.isNotEmpty()) runCatching { signalStore.upsert(resolved) }
+    }
+
     private fun dispatchAlerts(
         rt: Runtime,
-        events: List<StrongLevelEvent>,
-        finalSignals: List<StrongLevelSignal>,
+        events: List<TimedEvent>,
+        knownBefore: Map<String, StrongLevelSignal>,
         allowPrepare: Boolean,
     ) {
         if (!symbolAllowed(rt.symbol)) return
         if (rt.coverage is HistoryCoverage.Insufficient) return
         if (rt.feedState is FeedState.Stale || rt.feedState is FeedState.UnknownBrokerOffset) return
         val now = clock()
-        for (event in events) {
-            when (event) {
+        val shown by lazy { view(rt.symbol).signals.associateBy { it.dedupeKey } }
+        for (timed in events) {
+            // Age counts from when the signal could first be known (the close of the
+            // candle that confirmed it), not from its touch minute: a touch at minute j
+            // is confirmed when minute j + 1 closes, already 2 minutes after j opened.
+            // Old events replayed while loading history or catching up must not alert.
+            if (now - timed.confirmedAtUtcMs > ENTRY_ALERT_MAX_AGE_MS) continue
+            when (val event = timed.event) {
                 is StrongLevelEvent.SignalEmitted -> {
-                    val s = finalSignals.firstOrNull { it.timeUtcMs == event.signal.timeUtcMs && it.side == event.signal.side } ?: event.signal
+                    val key = event.signal.dedupeKey
+                    // Already recorded before this update (alerted live, or history): never alert twice.
+                    if (knownBefore.containsKey(key)) continue
+                    val s = shown[key] ?: event.signal
                     if (s.status != SignalStatus.OK) continue
                     if (!settings.signalNotifications) continue
-                    // Do not send an entry alert for a signal older than 2 minutes.
-                    if (now - s.timeUtcMs > ENTRY_ALERT_MAX_AGE_MS) continue
                     if (isEntryAlertBlocked(rt)) continue
                     runCatching { notifier.signal(s) }
                 }
                 is StrongLevelEvent.SignalClosed -> {
                     if (!settings.closedNotifications) continue
-                    val s = finalSignals.firstOrNull { it.timeUtcMs == event.signal.timeUtcMs && it.side == event.signal.side } ?: event.signal
-                    val exitMs = s.exitTimeUtcMs ?: continue
-                    // Old closes replayed while loading history must not alert.
-                    if (now - exitMs > ENTRY_ALERT_MAX_AGE_MS) continue
+                    val key = event.signal.dedupeKey
+                    if (knownBefore[key]?.exitReason != null) continue
+                    val s = shown[key] ?: event.signal
+                    if (s.status != SignalStatus.OK || !s.taken || s.exitTimeUtcMs == null) continue
                     runCatching { notifier.closed(s) }
                 }
                 else -> Unit
@@ -401,6 +478,10 @@ class StrongLevelController(
             !settings.enabled || StrongLevelSymbol.fromSymbol(rt.symbol) !in settings.symbols
 
     companion object {
+        /**
+         * Entry and close alerts fire only if they are sent within 2 minutes of the
+         * close of the candle that confirmed them. Replayed history never alerts.
+         */
         const val ENTRY_ALERT_MAX_AGE_MS = 2 * 60_000L
         private const val SNAPSHOT_SAVE_INTERVAL_MS = 5 * 60_000L
 

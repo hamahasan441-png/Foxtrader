@@ -10,6 +10,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignalHistory
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignalStore
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSnapshotStore
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
@@ -151,21 +152,10 @@ class StrongLevelStorage
             signals.groupBy { it.symbol.uppercase() }.forEach { (symbol, list) ->
                 val map = signalCache.getOrPut(cacheKey(symbol)) { loadSignals(symbol) }
                 var changed = false
-                // Dedupe by symbol + touch minute + side; frozen entry/SL/TP never change.
+                // Dedupe by symbol + touch minute + side; what a signal showed never changes.
                 for (s in list) {
                     val old = map[s.dedupeKey]
-                    val merged = if (old == null) {
-                        s
-                    } else {
-                        old.copy(
-                            taken = old.taken || s.taken,
-                            exitTimeUtcMs = s.exitTimeUtcMs ?: old.exitTimeUtcMs,
-                            exitPrice = s.exitPrice ?: old.exitPrice,
-                            exitReason = s.exitReason ?: old.exitReason,
-                            rGross = s.rGross ?: old.rGross,
-                            late = old.late || s.late,
-                        )
-                    }
+                    val merged = if (old == null) s else StrongLevelSignalHistory.mergeRecord(old, s)
                     if (merged != old) {
                         map[s.dedupeKey] = merged
                         changed = true

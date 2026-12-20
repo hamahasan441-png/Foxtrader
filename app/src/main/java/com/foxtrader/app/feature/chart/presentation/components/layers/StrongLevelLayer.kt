@@ -57,8 +57,10 @@ internal fun DrawScope.drawStrongLevelOverlay(
     settings: StrongLevelSettings,
 ) {
     if (candles.isEmpty() || !state.supportedSymbol || !state.enabled) return
-    if (state.insufficientData) return
     if (!cw.isFinite() || cw <= 0f || !ch.isFinite() || ch <= 0f) return
+    // Without enough history the engine does not run: no levels or zones, but the
+    // recorded signal history stays on the chart.
+    val studyReady = !state.insufficientData
     val hi = viewport.priceHigh
     val lo = viewport.priceLow
     val range = hi - lo
@@ -114,7 +116,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
     }
 
     // ---- Fresh POI zones near the visible price range ----
-    if (settings.overlayPois) {
+    if (studyReady && settings.overlayPois) {
         for (z in state.pois) {
             if (!z.freshAtEnd) continue
             if (z.high < lo - pad || z.low > hi + pad) continue
@@ -138,7 +140,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
     }
 
     // ---- Level lines labelled D1 / H4; armed levels get a distinct dashed style ----
-    if (settings.overlayLevels) {
+    if (studyReady && settings.overlayLevels) {
         val dash = PathEffect.dashPathEffect(floatArrayOf(8f * scale, 5f * scale))
         for (l in state.levels) {
             if (l.state != LevelState.ACTIVE && !l.isArmed) continue
@@ -186,13 +188,19 @@ internal fun DrawScope.drawStrongLevelOverlay(
             val color = if (s.side == SignalSide.BUY) SlBuyColor else SlSellColor
             val ySl = viewport.yForPrice(s.sl, ch)
             val yTp = viewport.yForPrice(s.tp, ch)
+            // Entry/SL/TP run to the exit for a closed trade, to the right edge only while open.
+            val xEnd = s.exitTimeUtcMs
+                ?.let { indexAtOrBefore(it) }
+                ?.takeIf { it >= 0 }
+                ?.let { viewport.xForIndex(it.toFloat(), cw).coerceIn(x, cw) }
+                ?: cw
             if (yTp in 0f..ch) {
-                drawLine(SlBuyColor.copy(alpha = 0.5f), Offset(x, yTp), Offset(cw, yTp), strokeWidth = 1f * scale)
+                drawLine(SlBuyColor.copy(alpha = 0.5f), Offset(x, yTp), Offset(xEnd, yTp), strokeWidth = 1f * scale)
             }
             if (ySl in 0f..ch) {
-                drawLine(SlSellColor.copy(alpha = 0.5f), Offset(x, ySl), Offset(cw, ySl), strokeWidth = 1f * scale)
+                drawLine(SlSellColor.copy(alpha = 0.5f), Offset(x, ySl), Offset(xEnd, ySl), strokeWidth = 1f * scale)
             }
-            drawLine(color.copy(alpha = 0.8f), Offset(x, yEntry), Offset(cw, yEntry), strokeWidth = 1.2f * scale)
+            drawLine(color.copy(alpha = 0.8f), Offset(x, yEntry), Offset(xEnd, yEntry), strokeWidth = 1.2f * scale)
 
             val a = 6.5f * scale
             val path = Path()

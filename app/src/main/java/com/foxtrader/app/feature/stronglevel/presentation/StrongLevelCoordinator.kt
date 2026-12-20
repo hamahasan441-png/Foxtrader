@@ -13,6 +13,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.BrokerOffset
 import com.foxtrader.app.domain.usecase.stronglevel.HistoryCoverage
 import com.foxtrader.app.domain.usecase.stronglevel.ProvisionalTouch
 import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelClosedCandles
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelFreshness
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
@@ -78,7 +79,9 @@ class StrongLevelCoordinator
         private val liveJobs = ConcurrentHashMap<String, Job>()
         private val tickerJobs = ConcurrentHashMap<String, Job>()
         private val lastSeen = ConcurrentHashMap<String, Long>()
-        private val lastCatchUpMs = ConcurrentHashMap<String, Long>()
+        private val nextCatchUpAtMs = ConcurrentHashMap<String, Long>()
+        private val catchUpBackoffMs = ConcurrentHashMap<String, Long>()
+        private val catchUpInFlight = ConcurrentHashMap.newKeySet<String>()
         private val lastLoadAttemptMs = ConcurrentHashMap<String, Long>()
         private val loadGeneration = ConcurrentHashMap<String, Long>()
         private val loading = ConcurrentHashMap.newKeySet<String>()
@@ -226,11 +229,10 @@ class StrongLevelCoordinator
             val now = System.currentTimeMillis()
             // 1) Fresh recent M1 candles; this also keeps the chart's M1 series warm.
             runCatching { marketRepository.refreshCandles(key, Timeframe.M1, RECENT_BARS) }
-            val recentRaw = runCatching {
-                realCandles(marketRepository.getSourcedCandles(key, Timeframe.M1))
-            }.getOrDefault(emptyList())
-                .filter { it.timestamp + 60_000L <= now }
-                .map { it.toRaw() }
+            val recentRaw = closedCandles(
+                runCatching { realCandles(marketRepository.getSourcedCandles(key, Timeframe.M1)) }.getOrDefault(emptyList()),
+                now,
+            ).map { it.toRaw() }
 
             // 2) Merge with the cached raw history for this symbol/provider.
             val cached = runCatching { storage.loadHistory(key) }.getOrNull()
@@ -253,15 +255,14 @@ class StrongLevelCoordinator
                 controllerMutex.withLock { controller.resetHistory(key) }
                 history = history.filter { it.timeMs >= fullTarget }
                 exhausted = false
+            } else if (engineLast != null) {
+                history = fillGapAfter(key, history, engineLast, now)
             }
-            val gapNeeded = engineFirst != null && engineLast != null &&
-                history.isNotEmpty() && history.first().timeMs > engineLast
             val target: Long? = when {
                 staleSnapshot -> fullTarget
-                exhausted && !gapNeeded -> null
+                exhausted -> null
                 engineFirst == null -> fullTarget
                 engineFirst > fullTarget -> fullTarget
-                gapNeeded -> engineLast
                 else -> null
             }
 
@@ -308,6 +309,60 @@ class StrongLevelCoordinator
             return history
         }
 
+        /**
+         * The cached history ends where the last history build stopped, and the
+         * recent window holds only the newest 5,000 bars (~3.5 trading days). After
+         * a longer absence the minutes between the engine's last candle and that
+         * window are missing, and the engine would skip them for good (it never
+         * revisits a minute). Page them in before anything newer is fed. A market
+         * closure costs one request that returns nothing newer.
+         */
+        private suspend fun fillGapAfter(
+            key: String,
+            history: List<RawM1Candle>,
+            engineLast: Long,
+            now: Long,
+        ): List<RawM1Candle> {
+            val firstAfter = history.firstOrNull { it.timeMs > engineLast }?.timeMs ?: return history
+            if (firstAfter <= engineLast + MINUTE_MS) return history
+            var merged = history
+            var before = firstAfter
+            var pages = 0
+            while (pages < MAX_HISTORY_PAGES && before > engineLast + MINUTE_MS) {
+                val page = runCatching {
+                    marketRepository.loadOlderCandles(key, Timeframe.M1, before, PAGE_BARS).getOrNull()
+                }.getOrNull()
+                pages++
+                if (page == null || page.source == CandleSource.SYNTHETIC) break
+                val fresh = page.candles
+                    .filter { it.timestamp > engineLast && it.timestamp < before && it.timestamp + MINUTE_MS <= now }
+                    .map { it.toRaw() }
+                if (fresh.isEmpty()) break
+                merged = mergeHistory(fresh, merged)
+                before = fresh.minOf { it.timeMs }
+            }
+            return merged
+        }
+
+        /**
+         * Latest M1 candles for catch-up. The light request reads them without
+         * rewriting the chart's cached M1 series. If it fails, or lags behind what
+         * was already fed, fall back to refreshing the cached series.
+         */
+        private suspend fun fetchRecentM1(key: String, now: Long, bars: Int, lastProcessed: Long): List<Candle> {
+            val light = runCatching {
+                marketRepository.loadOlderCandles(key, Timeframe.M1, now + MINUTE_MS, bars.coerceIn(MIN_CATCH_UP_BARS, PAGE_BARS))
+                    .getOrNull()
+            }.getOrNull()
+            val lightCandles = light?.takeIf { it.source != CandleSource.SYNTHETIC }?.candles.orEmpty()
+            val lightNewest = lightCandles.maxOfOrNull { it.timestamp }
+            if (lightNewest != null && lightNewest >= lastProcessed) return lightCandles
+            runCatching { marketRepository.refreshCandles(key, Timeframe.M1, RECENT_BARS) }
+            val sourced = runCatching { marketRepository.getSourcedCandles(key, Timeframe.M1) }.getOrNull()
+                ?: return emptyList()
+            return if (sourced.isSynthetic) emptyList() else sourced.candles
+        }
+
         private suspend fun maybeCatchUp(key: String) {
             if (key in loading) return
             val def = StrongLevelSymbol.fromSymbol(key) ?: return
@@ -330,33 +385,46 @@ class StrongLevelCoordinator
             }
             if (!StrongLevelFreshness.isMarketOpenUtc(now)) return
             val lastProcessed = controllerMutex.withLock { controller.lastHistoryTimeUtcMs(key) } ?: return
-            val expectedLastClosed = (Math.floorDiv(now, 60_000L) - 1L) * 60_000L
-            if (lastProcessed >= expectedLastClosed - 60_000L) return
-            val lastAttempt = lastCatchUpMs[key] ?: 0L
-            if (now - lastAttempt < CATCH_UP_INTERVAL_MS) return
-            lastCatchUpMs[key] = now
-
-            // The chart feed may be on another timeframe; fetch recent M1 and feed missing closes.
-            runCatching { marketRepository.refreshCandles(key, Timeframe.M1, RECENT_BARS) }
-            val sourced = runCatching { marketRepository.getSourcedCandles(key, Timeframe.M1) }.getOrNull() ?: return
-            if (sourced.isSynthetic) return
-            applySettings()
-            var fed = false
-            controllerMutex.withLock {
-                for (c in closedCandles(sourced.candles, now)) {
-                    if (c.timestamp <= lastProcessed) continue
-                    controller.onLiveCandle(
-                        symbol = key,
-                        raw = c.toRaw(),
-                        brokerOffset = BrokerOffset.Fixed(0),
-                        sourceClockIsUtc = true,
-                        nowWallMs = now,
-                    )
-                    lastSeen[key] = maxOf(lastSeen[key] ?: 0L, c.timestamp)
-                    fed = true
+            // Behind as soon as one minute has closed (plus a short grace for the live
+            // stream) and was not fed. When the chart shows another timeframe no M1
+            // ticks arrive, so this is what keeps the signals live.
+            val target = StrongLevelClosedCandles.lastSurelyClosedOpenTime(now)
+            if (lastProcessed >= target) return
+            if (now < (nextCatchUpAtMs[key] ?: 0L)) return
+            if (!catchUpInFlight.add(key)) return
+            try {
+                val missingBars = (target - lastProcessed) / MINUTE_MS + 2L
+                if (missingBars > CATCH_UP_MAX_BARS) {
+                    // Too far behind for one request: the paged history load fills the gap.
+                    nextCatchUpAtMs[key] = now + RETRY_HISTORY_MS
+                    launchReload(key)
+                    return
                 }
+                val candles = fetchRecentM1(key, now, missingBars.toInt(), lastProcessed)
+                applySettings()
+                var fed = false
+                controllerMutex.withLock {
+                    for (c in closedCandles(candles, now)) {
+                        if (c.timestamp <= lastProcessed) continue
+                        controller.onLiveCandle(
+                            symbol = key,
+                            raw = c.toRaw(),
+                            brokerOffset = BrokerOffset.Fixed(0),
+                            sourceClockIsUtc = true,
+                            nowWallMs = now,
+                        )
+                        lastSeen[key] = maxOf(lastSeen[key] ?: 0L, c.timestamp)
+                        fed = true
+                    }
+                }
+                // Back off while the provider has nothing new (quiet minute, daily break).
+                val backoff = if (fed) CATCH_UP_INTERVAL_MS else (catchUpBackoffMs[key] ?: CATCH_UP_INTERVAL_MS)
+                nextCatchUpAtMs[key] = now + backoff
+                catchUpBackoffMs[key] = if (fed) CATCH_UP_INTERVAL_MS else minOf(backoff * 2, CATCH_UP_MAX_INTERVAL_MS)
+                if (fed) publish(key)
+            } finally {
+                catchUpInFlight.remove(key)
             }
-            if (fed) publish(key)
         }
 
         private fun launchReload(key: String) {
@@ -425,9 +493,9 @@ class StrongLevelCoordinator
             }
         }
 
-        /** A candle is closed when its full minute has elapsed. */
+        /** Closed candles only: a newer candle exists, or the minute ended at least the grace ago. */
         private fun closedCandles(candles: List<Candle>, nowMs: Long): List<Candle> =
-            candles.filter { it.timestamp > 0L && it.timestamp + 60_000L <= nowMs }
+            StrongLevelClosedCandles.select(candles, nowMs) { it.timestamp }
 
         private fun realCandles(sourced: SourcedCandles): List<Candle> =
             if (sourced.isSynthetic) emptyList() else sourced.candles
@@ -472,8 +540,12 @@ class StrongLevelCoordinator
             const val MAX_HISTORY_PAGES = 32
             const val FULL_HISTORY_MS = 75L * 24L * 60L * 60L * 1000L
             const val TRIM_HISTORY_MS = 76L * 24L * 60L * 60L * 1000L
-            const val TICKER_INTERVAL_MS = 30_000L
-            const val CATCH_UP_INTERVAL_MS = 60_000L
+            const val MINUTE_MS = 60_000L
+            const val TICKER_INTERVAL_MS = 10_000L
+            const val CATCH_UP_INTERVAL_MS = 20_000L
+            const val CATCH_UP_MAX_INTERVAL_MS = 4 * 60_000L
+            const val MIN_CATCH_UP_BARS = 10
+            const val CATCH_UP_MAX_BARS = PAGE_BARS - 100L
             const val RETRY_HISTORY_MS = 120_000L
             const val EXTEND_RETRY_MS = 5 * 60_000L
         }
