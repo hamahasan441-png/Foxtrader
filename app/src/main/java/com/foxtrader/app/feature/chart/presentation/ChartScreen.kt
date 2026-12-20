@@ -86,6 +86,8 @@ import com.foxtrader.app.domain.model.MarketDataFreshness
 import com.foxtrader.app.domain.model.StrategyType
 import com.foxtrader.app.domain.model.StrategyBlueprint
 import com.foxtrader.app.domain.model.Timeframe
+import com.foxtrader.app.domain.sentiment.MyfxbookOutlook
+import com.foxtrader.app.domain.sentiment.SentimentLitGate
 import com.foxtrader.app.ui.theme.FoxWarning
 import com.foxtrader.app.feature.chart.presentation.components.CandleChart
 import com.foxtrader.app.feature.chart.presentation.components.ChartOhlcLegend
@@ -184,20 +186,39 @@ fun ChartScreen(
     // arrows remain visible whenever the study is active, even if the global
     // history tool is hidden.
     // Other engines retain the compact recent-only behaviour in that mode.
+    // LiT May Madness arrows are then tagged with the Community Outlook
+    // reading known at their candle close; FILTER mode hides signals on the
+    // crowd's side. This is display-only: stored signals never change.
     val visibleSignals = remember(
         state.signals,
         state.showSignalHistory,
         state.indicators.litX,
         state.indicators.lit,
         displayCandles.size,
+        state.litSentiment,
+        state.timeframe,
+        state.barMode,
     ) {
-        selectVisibleChartSignals(
+        val selected = selectVisibleChartSignals(
             signals = state.signals,
             showSignalHistory = state.showSignalHistory,
             litAdventureEnabled = state.indicators.litX,
             litMayMadnessEnabled = state.indicators.lit,
             displayCandleCount = displayCandles.size,
         )
+        if (!state.indicators.lit) {
+            selected
+        } else {
+            SentimentLitGate.apply(
+                signals = selected,
+                // Never tag a new symbol with the previous symbol's crowd.
+                history = state.litSentiment.history
+                    ?.takeIf { it.symbol == MyfxbookOutlook.normalize(state.symbol) },
+                mode = state.litSentiment.mode,
+                crowdPct = state.litSentiment.crowdPct,
+                barMs = if (state.barMode == ChartBarMode.TIME) state.timeframe.minutes * 60_000L else 0L,
+            )
+        }
     }
 
     val visibleBacktestMarkers = remember(
