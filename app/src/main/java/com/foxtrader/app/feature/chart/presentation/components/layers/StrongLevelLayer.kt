@@ -23,6 +23,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
+import com.foxtrader.app.feature.chart.presentation.chartOverlayLabelBaseline
 import com.foxtrader.app.feature.chart.presentation.components.ChartViewport
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelFormat
 
@@ -212,7 +213,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
             val idx = indexAtOrBefore(s.timeUtcMs)
             if (idx < 0) continue
             val x = viewport.xForIndex(idx.toFloat(), cw)
-            if (x < -1f || x > cw) continue
+            if (!x.isFinite() || x < -1f || x > cw) continue
             val yEntry = viewport.yForPrice(s.entry, ch)
             if (!yEntry.isFinite() || yEntry < 0f || yEntry > ch) continue
             if (s.status != SignalStatus.OK) {
@@ -230,11 +231,12 @@ internal fun DrawScope.drawStrongLevelOverlay(
             val ySl = viewport.yForPrice(s.sl, ch)
             val yTp = viewport.yForPrice(s.tp, ch)
             // Entry/SL/TP run to the exit for a closed trade, to the right edge only while open.
+            // x is already inside -1..cw, so the coerceIn range is never inverted.
             val exitTime = s.exitTimeUtcMs?.takeIf { it < horizon }
             val xEnd = exitTime
                 ?.let { indexAtOrBefore(it) }
                 ?.takeIf { it >= 0 }
-                ?.let { viewport.xForIndex(it.toFloat(), cw).coerceIn(x, cw) }
+                ?.let { viewport.xForIndex(it.toFloat(), cw).coerceIn(x.coerceAtLeast(0f), cw) }
                 ?: cw
             if (yTp in 0f..ch) {
                 drawLine(SlBuyColor.copy(alpha = 0.5f), Offset(x, yTp), Offset(xEnd, yTp), strokeWidth = 1f * scale)
@@ -402,13 +404,24 @@ private fun DrawScope.drawLabels(labels: List<OverlayLabel>, cw: Float, ch: Floa
     for (l in labels.sortedBy { it.priority }) {
         if (l.text.isEmpty()) continue
         val width = paint.measureText(l.text)
+        if (!width.isFinite()) continue
+        // A chart squeezed by indicator panes or multi-chart panels can be
+        // thinner than one text line. Skip a label that cannot fit instead of
+        // building an inverted coerceIn range, which throws on the draw pass
+        // and closes the app.
+        val baseline = chartOverlayLabelBaseline(
+            requested = l.baseline,
+            textSize = paint.textSize,
+            chartHeight = ch,
+            bottomPadding = fm.descent + padY,
+        ) ?: continue
         var left = when {
             l.alignRight -> l.x - width
             l.centered -> l.x - width / 2f
             else -> l.x
         }
+        if (!left.isFinite()) continue
         left = left.coerceIn(padX, (cw - width - padX).coerceAtLeast(padX))
-        val baseline = l.baseline.coerceIn(-fm.ascent + padY, ch - fm.descent - padY)
         val rect = RectF(left - padX, baseline + fm.ascent - padY, left + width + padX, baseline + fm.descent + padY)
         if (taken.any { RectF.intersects(it, rect) }) continue
         taken += rect
