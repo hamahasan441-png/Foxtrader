@@ -97,6 +97,7 @@ import com.foxtrader.app.feature.chart.presentation.components.MultiChartSection
 import com.foxtrader.app.feature.chart.presentation.components.MultiChartToolbar
 import com.foxtrader.app.feature.chart.presentation.components.ChartPaneStack
 import com.foxtrader.app.feature.chart.presentation.components.ReplayControlBar
+import com.foxtrader.app.feature.chart.presentation.components.StrongLevelChartPanel
 import com.foxtrader.app.feature.calculator.presentation.PositionCalculatorSheet
 import com.foxtrader.app.feature.chart.presentation.components.SymbolPickerDialog
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelViewModel
@@ -138,6 +139,9 @@ fun ChartScreen(
     LaunchedEffect(state.symbol, state.indicators.strongLevel) {
         if (state.indicators.strongLevel) strongLevelViewModel.load(state.symbol)
     }
+    // Right after a symbol change the indicator still holds the previous symbol's
+    // levels and signals; never draw those on the new chart.
+    val strongLevelForChart = strongLevelState.takeIf { it.symbol.equals(state.symbol, ignoreCase = true) }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -455,7 +459,7 @@ fun ChartScreen(
                             valueAreaLiquidityProfiles = state.valueAreaLiquidityProfiles,
                             amdZones = state.amdZones,
                             nascentKeyLevels = state.nascentKeyLevels,
-                            strongLevelState = strongLevelState,
+                            strongLevelState = strongLevelForChart,
                             strongLevelSettings = strongLevelSettings,
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
@@ -505,6 +509,26 @@ fun ChartScreen(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(top = 8.dp, end = 70.dp),
+                            )
+                        }
+                        // Strong Level: the analysis is drawn on the candles; this card holds
+                        // its status, signal, alert switch and settings inside the chart.
+                        if (state.indicators.strongLevel) {
+                            StrongLevelChartPanel(
+                                symbol = state.symbol,
+                                state = strongLevelForChart,
+                                settings = strongLevelSettings,
+                                livePrice = state.lastPrice,
+                                onUpdateSettings = strongLevelViewModel::updateSettings,
+                                onToggleSymbol = strongLevelViewModel::toggleSymbol,
+                                onRemove = { viewModel.updateIndicators { it.copy(strongLevel = false) } },
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(
+                                        start = 8.dp,
+                                        bottom = ChartDimens.timeAxisHeight + 8.dp,
+                                        end = 120.dp,
+                                    ),
                             )
                         }
                         if (!replayState.isActive) {

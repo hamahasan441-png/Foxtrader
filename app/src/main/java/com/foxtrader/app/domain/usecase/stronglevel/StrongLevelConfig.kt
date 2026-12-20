@@ -62,9 +62,11 @@ enum class StrongLevelSymbol(
     val label: String,
     val evidenceNote: String?,
     val enabled: Boolean,
+    /** Decimals shown for prices, so 1.07953 is not printed as 1.08. */
+    val priceDigits: Int,
 ) {
-    XAUUSD("XAUUSD", "XAUUSD", null, true),
-    EURUSD("EURUSD", "EURUSD", "weaker evidence", true),
+    XAUUSD("XAUUSD", "XAUUSD", null, true, priceDigits = 2),
+    EURUSD("EURUSD", "EURUSD", "weaker evidence", true, priceDigits = 5),
     ;
 
     companion object {

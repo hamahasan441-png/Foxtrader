@@ -1,6 +1,8 @@
 package com.foxtrader.app.feature.chart.presentation.components.layers
 
 import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -14,17 +16,15 @@ import com.foxtrader.app.domain.model.Candle
 import com.foxtrader.app.domain.usecase.stronglevel.ExitReason
 import com.foxtrader.app.domain.usecase.stronglevel.LevelSource
 import com.foxtrader.app.domain.usecase.stronglevel.LevelState
-import com.foxtrader.app.domain.usecase.stronglevel.PoiTimeframe
 import com.foxtrader.app.domain.usecase.stronglevel.PoiType
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
-import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelPoi
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
-import com.foxtrader.app.feature.chart.presentation.chartOverlayLabelBaseline
 import com.foxtrader.app.feature.chart.presentation.components.ChartViewport
-import java.util.Locale
+import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelFormat
 
 private val SlD1Color = Color(0xFFD4A84E)
 private val SlH4Color = Color(0xFF7FA6D9)
@@ -32,20 +32,52 @@ private val SlBuyColor = Color(0xFF3FBF8F)
 private val SlSellColor = Color(0xFFE0655A)
 private val SlSkippedColor = Color(0xFF8A8F98)
 private val SlTimeColor = Color(0xFFB0B6C0)
+private val SlTagBackground = Color(0xD9101317)
 private const val SL_LABEL_DP = 8.5f
+private const val MAX_EDGE_TAGS = 3
+
+/** Label priorities: lower draws first and wins a collision. */
+private const val PRIORITY_OPEN_TRADE = -2
+private const val PRIORITY_EDGE = -1
+private const val PRIORITY_ARMED = 1
+private const val PRIORITY_OUTCOME = 2
+private const val PRIORITY_SIGNAL = 3
+private const val PRIORITY_LEVEL = 4
+private const val PRIORITY_ZONE = 5
+private const val PRIORITY_SKIPPED = 6
+
+private class OverlayLabel(
+    val text: String,
+    val x: Float,
+    val baseline: Float,
+    val color: Color,
+    val priority: Int,
+    /** Right-align at [x] instead of starting there. */
+    val alignRight: Boolean = false,
+    val centered: Boolean = false,
+    val tag: Boolean = false,
+)
+
+/** Something worth knowing about that sits above or below the visible price range. */
+private class EdgeItem(val text: String, val color: Color, val distance: Double, val rank: Int)
 
 /**
- * Chart overlay for Strong Level Breakout + POI on the main price chart.
+ * The whole Strong Level Breakout + POI analysis on the main price chart.
  *
- * - D1 / H4 level lines: thin solid when active, thick dashed when armed.
- * - Fresh POI zones: translucent boxes, drawn from their activation bar and
- *   only when they intersect the visible price range.
- * - OK signals: BUY/SELL arrow at entry with entry, SL and TP lines and the
- *   outcome marker (SL / TP / TIME with gross R).
- * - Skipped signals: small grey dots at entry.
+ * - D1 / H4 level lines: thin solid when active, thick dashed when armed, with
+ *   a price tag at the right edge.
+ * - Fresh POI zones: translucent boxes from their activation bar.
+ * - OK signals: BUY/SELL arrow at entry, entry/SL/TP lines to the exit (or the
+ *   right edge while open) and the outcome with its gross R. The open trade
+ *   gets right-edge tags with its prices and live R.
+ * - Skipped signals: grey dot with the reason (POI, BLACKOUT, OPEN TRADE).
+ * - Levels, zones and open-trade prices outside the visible range: edge tags
+ *   at the top or bottom, nearest first, so nothing is hidden off screen.
  *
- * Nothing is drawn before a level, zone or signal was confirmed: every shape
- * starts at its activation / signal bar. No look-ahead.
+ * The overlay draws for any supported symbol while the study is on; the
+ * per-symbol switch only controls alerts. Nothing is drawn before a level,
+ * zone or signal was confirmed: every shape starts at its activation / signal
+ * bar. No look-ahead.
  */
 internal fun DrawScope.drawStrongLevelOverlay(
     state: StrongLevelViewState,
@@ -56,7 +88,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
     labelPaint: Paint,
     settings: StrongLevelSettings,
 ) {
-    if (candles.isEmpty() || !state.supportedSymbol || !state.enabled) return
+    if (candles.isEmpty() || !state.supportedSymbol || !settings.enabled) return
     if (!cw.isFinite() || cw <= 0f || !ch.isFinite() || ch <= 0f) return
     // Without enough history the engine does not run: no levels or zones, but the
     // recorded signal history stays on the chart.
@@ -69,8 +101,20 @@ internal fun DrawScope.drawStrongLevelOverlay(
     val scale = density
     labelPaint.textSize = SL_LABEL_DP * scale
     labelPaint.textAlign = Paint.Align.LEFT
-    val pad = range * 0.02
-    val lastTime = candles.last().timestamp
+    val symbol = state.symbol
+    fun px(v: Double) = StrongLevelFormat.price(symbol, v)
+    // Only what was known by the end of the last chart bar. In replay, or while the
+    // chart is behind the indicator, later levels, signals and exits stay hidden.
+    val horizon = candles.last().timestamp + barSpanMs(candles)
+    val livePrice = candles.last().close
+    val labels = ArrayList<OverlayLabel>()
+    val above = ArrayList<EdgeItem>()
+    val below = ArrayList<EdgeItem>()
+    fun inView(price: Double) = price in lo..hi
+    fun offScreen(text: String, price: Double, color: Color, rank: Int) {
+        if (price > hi) above += EdgeItem("▲ $text", color, price - hi, rank)
+        if (price < lo) below += EdgeItem("▼ $text", color, lo - price, rank)
+    }
 
     fun indexAtOrBefore(timeMs: Long): Int {
         var low = 0
@@ -94,48 +138,34 @@ internal fun DrawScope.drawStrongLevelOverlay(
         return viewport.xForIndex(idx.toFloat(), cw).coerceIn(0f, cw)
     }
 
-    fun drawLabel(text: String, x: Float, y: Float, color: Color) {
-        val textWidth = labelPaint.measureText(text)
-        val baseline = chartOverlayLabelBaseline(
-            requested = y - 3f * scale,
-            textSize = labelPaint.textSize,
-            chartHeight = ch,
-        ) ?: return
-        labelPaint.color = color.copy(alpha = 0.95f).toArgb()
-        val left = x.coerceIn(0f, (cw - textWidth - 2f * scale).coerceAtLeast(0f))
-        drawContext.canvas.nativeCanvas.drawText(text, left, baseline, labelPaint)
-    }
+    val tagRight = cw - 3f * scale
 
-    // Skip labels that would overlap a label already drawn at almost the same height.
-    val drawnLabelYs = ArrayList<Float>()
-    fun drawLabelIfFree(text: String, x: Float, y: Float, color: Color) {
-        val spacing = labelPaint.textSize + 2f * scale
-        if (drawnLabelYs.any { kotlin.math.abs(it - y) < spacing }) return
-        drawLabel(text, x, y, color)
-        drawnLabelYs.add(y)
-    }
-
-    // ---- Fresh POI zones near the visible price range ----
+    // ---- Fresh POI zones ----
     if (studyReady && settings.overlayPois) {
         for (z in state.pois) {
-            if (!z.freshAtEnd) continue
-            if (z.high < lo - pad || z.low > hi + pad) continue
-            if (z.activeFromUtcMs > lastTime) continue
+            if (!z.freshAtEnd || z.activeFromUtcMs >= horizon) continue
+            val color = if (z.type == PoiType.DEMAND) SlBuyColor else SlSellColor
+            if (z.low > hi || z.high < lo) {
+                // The edge nearest the visible range is where price meets the zone first.
+                val edge = if (z.low > hi) z.low else z.high
+                offScreen("${z.timeframe.label} ${z.type.name} ${px(edge)}", edge, color, rank = 3)
+                continue
+            }
             val left = xAtOrClamp(z.activeFromUtcMs)
             if (left >= cw - 2f) continue
-            val top = viewport.yForPrice(z.high, ch)
-            val bottom = viewport.yForPrice(z.low, ch)
-            if (!top.isFinite() || !bottom.isFinite() || bottom < 0f || top > ch) continue
-            val topC = top.coerceIn(0f, ch)
-            val bottomC = bottom.coerceIn(0f, ch)
-            if (bottomC - topC < 1f) continue
-            val color = if (z.type == PoiType.DEMAND) SlBuyColor else SlSellColor
+            val topC = viewport.yForPrice(z.high, ch).coerceIn(0f, ch)
+            val bottomC = viewport.yForPrice(z.low, ch).coerceIn(0f, ch)
+            if (!topC.isFinite() || !bottomC.isFinite() || bottomC - topC < 1f) continue
             val size = Size(cw - left, bottomC - topC)
             drawRect(color = color.copy(alpha = 0.12f), topLeft = Offset(left, topC), size = size)
             drawRect(color = color.copy(alpha = 0.55f), topLeft = Offset(left, topC), size = size, style = Stroke(width = 1f))
-            if (bottomC - topC >= labelPaint.textSize + 4f * scale) {
-                drawLabelIfFree(poiText(z), left + 3f * scale, topC + labelPaint.textSize + 2f * scale, color)
-            }
+            labels += OverlayLabel(
+                text = "${z.timeframe.label} ${z.type.name}",
+                x = left + 3f * scale,
+                baseline = topC + labelPaint.textSize + 2f * scale,
+                color = color,
+                priority = PRIORITY_ZONE,
+            )
         }
     }
 
@@ -144,37 +174,41 @@ internal fun DrawScope.drawStrongLevelOverlay(
         val dash = PathEffect.dashPathEffect(floatArrayOf(8f * scale, 5f * scale))
         for (l in state.levels) {
             if (l.state != LevelState.ACTIVE && !l.isArmed) continue
-            if (l.price < lo - pad || l.price > hi + pad) continue
+            if (l.activeFromUtcMs >= horizon) continue
+            val color = if (l.source == LevelSource.D1) SlD1Color else SlH4Color
+            val text = StrongLevelFormat.level(symbol, l)
+            if (!inView(l.price)) {
+                offScreen(text, l.price, if (l.isArmed) Color.White else color, rank = if (l.isArmed) 1 else 2)
+                continue
+            }
             val y = viewport.yForPrice(l.price, ch)
-            if (!y.isFinite() || y < 0f || y > ch) continue
+            if (!y.isFinite()) continue
             val left = xAtOrClamp(l.activeFromUtcMs)
             if (cw - left < 2f) continue
-            val color = if (l.source == LevelSource.D1) SlD1Color else SlH4Color
             if (l.isArmed) {
-                drawLine(
-                    color = color,
-                    start = Offset(left, y),
-                    end = Offset(cw, y),
-                    strokeWidth = 2.2f * scale,
-                    pathEffect = dash,
-                )
-                val side = if (l.state == LevelState.ARMED_BUY) "ARMED BUY" else "ARMED SELL"
-                drawLabelIfFree("${l.source.label} $side ${formatPrice(l.price)}", left + 3f * scale, y, Color.White)
+                drawLine(color, Offset(left, y), Offset(cw, y), strokeWidth = 2.2f * scale, pathEffect = dash)
             } else {
-                drawLine(
-                    color = color.copy(alpha = 0.65f),
-                    start = Offset(left, y),
-                    end = Offset(cw, y),
-                    strokeWidth = 1.0f * scale,
-                )
-                drawLabelIfFree("${l.source.label} ${formatPrice(l.price)}", left + 3f * scale, y, color)
+                drawLine(color.copy(alpha = 0.65f), Offset(left, y), Offset(cw, y), strokeWidth = 1.0f * scale)
             }
+            labels += OverlayLabel(
+                text = text,
+                x = tagRight,
+                baseline = y - 3f * scale,
+                color = if (l.isArmed) Color.White else color,
+                priority = if (l.isArmed) PRIORITY_ARMED else PRIORITY_LEVEL,
+                alignRight = true,
+                tag = l.isArmed,
+            )
         }
     }
 
     // ---- Signals: arrows, entry/SL/TP lines, outcome, skipped grey dots ----
     if (settings.overlaySignals) {
+        state.openSignal?.takeIf { it.exitReason == null && it.timeUtcMs < horizon }?.let { open ->
+            addOpenTradeTags(open, livePrice, ::px, ::offScreen, ::inView, viewport, ch, tagRight, scale, labels)
+        }
         for (s in state.signals) {
+            if (s.timeUtcMs >= horizon) continue
             val idx = indexAtOrBefore(s.timeUtcMs)
             if (idx < 0) continue
             val x = viewport.xForIndex(idx.toFloat(), cw)
@@ -183,13 +217,21 @@ internal fun DrawScope.drawStrongLevelOverlay(
             if (!yEntry.isFinite() || yEntry < 0f || yEntry > ch) continue
             if (s.status != SignalStatus.OK) {
                 drawCircle(color = SlSkippedColor.copy(alpha = 0.9f), radius = 2.6f * scale, center = Offset(x, yEntry))
+                labels += OverlayLabel(
+                    text = StrongLevelFormat.skipTag(s.status),
+                    x = x + 4f * scale,
+                    baseline = yEntry + labelPaint.textSize * 0.35f,
+                    color = SlSkippedColor,
+                    priority = PRIORITY_SKIPPED,
+                )
                 continue
             }
             val color = if (s.side == SignalSide.BUY) SlBuyColor else SlSellColor
             val ySl = viewport.yForPrice(s.sl, ch)
             val yTp = viewport.yForPrice(s.tp, ch)
             // Entry/SL/TP run to the exit for a closed trade, to the right edge only while open.
-            val xEnd = s.exitTimeUtcMs
+            val exitTime = s.exitTimeUtcMs?.takeIf { it < horizon }
+            val xEnd = exitTime
                 ?.let { indexAtOrBefore(it) }
                 ?.takeIf { it >= 0 }
                 ?.let { viewport.xForIndex(it.toFloat(), cw).coerceIn(x, cw) }
@@ -215,12 +257,71 @@ internal fun DrawScope.drawStrongLevelOverlay(
             }
             path.close()
             drawPath(path, color)
-
-            drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore, ::drawLabel)
+            labels += OverlayLabel(
+                text = s.side.label + if (s.late) " LATE" else "",
+                x = x,
+                baseline = if (s.side == SignalSide.BUY) {
+                    yEntry + a + labelPaint.textSize + 1f * scale
+                } else {
+                    yEntry - a - 3f * scale
+                },
+                color = color,
+                priority = PRIORITY_SIGNAL,
+                centered = true,
+            )
+            if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
         }
+    }
+
+    drawEdgeTags(above, top = true, cw = cw, ch = ch, scale = scale, paint = labelPaint, labels = labels)
+    drawEdgeTags(below, top = false, cw = cw, ch = ch, scale = scale, paint = labelPaint, labels = labels)
+    drawLabels(labels, cw, ch, scale, labelPaint)
+}
+
+/** Length of one chart bar: the smallest gap between the newest candles (weekend gaps are longer). */
+private fun barSpanMs(candles: List<Candle>): Long {
+    var span = Long.MAX_VALUE
+    for (i in (candles.size - 1) downTo maxOf(1, candles.size - 6)) {
+        val d = candles[i].timestamp - candles[i - 1].timestamp
+        if (d in 1 until span) span = d
+    }
+    return if (span == Long.MAX_VALUE) 60_000L else span
+}
+
+/** Right-edge tags for the open trade: side + entry + live R, SL and TP. */
+@Suppress("LongParameterList")
+private fun addOpenTradeTags(
+    s: StrongLevelSignal,
+    livePrice: Double,
+    px: (Double) -> String,
+    offScreen: (String, Double, Color, Int) -> Unit,
+    inView: (Double) -> Boolean,
+    viewport: ChartViewport,
+    ch: Float,
+    tagRight: Float,
+    scale: Float,
+    labels: MutableList<OverlayLabel>,
+) {
+    val color = if (s.side == SignalSide.BUY) SlBuyColor else SlSellColor
+    val liveR = StrongLevelController.liveResultR(s, livePrice.takeIf { it.isFinite() })
+    val entryText = "${s.side.label} ${px(s.entry)}" + (liveR?.let { " " + StrongLevelFormat.r(it) } ?: "")
+    val rows = listOf(
+        Triple(entryText, s.entry, color),
+        Triple("SL ${px(s.sl)}", s.sl, SlSellColor),
+        Triple("TP ${px(s.tp)}", s.tp, SlBuyColor),
+    )
+    for ((text, price, c) in rows) {
+        if (!inView(price)) {
+            offScreen(text, price, c, 0)
+            continue
+        }
+        val y = viewport.yForPrice(price, ch)
+        if (!y.isFinite()) continue
+        labels += OverlayLabel(text, tagRight, y - 3f * scale, c, PRIORITY_OPEN_TRADE, alignRight = true, tag = true)
     }
 }
 
+/** Draws the exit circle of a closed trade and returns its "TP +3.00R" label. */
 private fun DrawScope.drawOutcome(
     signal: StrongLevelSignal,
     viewport: ChartViewport,
@@ -228,30 +329,105 @@ private fun DrawScope.drawOutcome(
     ch: Float,
     scale: Float,
     indexAtOrBefore: (Long) -> Int,
-    drawLabel: (String, Float, Float, Color) -> Unit,
-) {
-    val exitTime = signal.exitTimeUtcMs ?: return
-    val exitPrice = signal.exitPrice ?: return
+): OverlayLabel? {
+    val exitTime = signal.exitTimeUtcMs ?: return null
+    val exitPrice = signal.exitPrice ?: return null
+    val reason = signal.exitReason ?: return null
     val idx = indexAtOrBefore(exitTime)
     val x = if (idx >= 0) viewport.xForIndex(idx.toFloat(), cw).coerceIn(0f, cw) else cw
     val y = viewport.yForPrice(exitPrice, ch)
-    if (!y.isFinite() || y < 0f || y > ch) return
-    val color = when (signal.exitReason) {
-        ExitReason.TP -> SlBuyColor
-        ExitReason.SL -> SlSellColor
-        ExitReason.TIME -> SlTimeColor
-        null -> SlSkippedColor
-    }
+    if (!y.isFinite() || y < 0f || y > ch) return null
+    val color = outcomeColor(reason)
     drawCircle(color = color, radius = 3.4f * scale, center = Offset(x, y), style = Stroke(width = 1.6f * scale))
-    val reason = signal.exitReason?.name ?: return
-    val r = signal.rGross?.let { String.format(Locale.US, "%+.2fR", it) } ?: ""
-    drawLabel("$reason $r", x + 5f * scale, y, color)
+    val r = signal.rGross?.let { " " + StrongLevelFormat.r(it) } ?: ""
+    return OverlayLabel(
+        text = "${reason.name}$r",
+        x = x + 5f * scale,
+        baseline = y + 3f * scale,
+        color = color,
+        priority = PRIORITY_OUTCOME,
+    )
 }
 
-private fun poiText(z: StrongLevelPoi): String =
-    "${z.timeframe.label} ${z.type.name}"
+private fun outcomeColor(reason: ExitReason): Color = when (reason) {
+    ExitReason.TP -> SlBuyColor
+    ExitReason.SL -> SlSellColor
+    ExitReason.TIME -> SlTimeColor
+}
 
-private fun formatPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
+private fun DrawScope.drawEdgeTags(
+    items: List<EdgeItem>,
+    top: Boolean,
+    cw: Float,
+    ch: Float,
+    scale: Float,
+    paint: Paint,
+    labels: MutableList<OverlayLabel>,
+) {
+    if (items.isEmpty()) return
+    // Keep the most important (open trade, armed, then nearest); stack them in price
+    // order, so the farthest sits at the chart edge and the nearest next to the range.
+    val chosen = items.sortedWith(compareBy<EdgeItem> { it.rank }.thenBy { it.distance }).take(MAX_EDGE_TAGS)
+        .sortedByDescending { it.distance }
+    val step = paint.textSize + 6f * scale
+    chosen.forEachIndexed { i, item ->
+        val baseline = if (top) {
+            paint.textSize + 4f * scale + i * step
+        } else {
+            ch - 4f * scale - i * step
+        }
+        labels += OverlayLabel(
+            text = item.text,
+            x = cw - 3f * scale,
+            baseline = baseline,
+            color = item.color,
+            priority = PRIORITY_EDGE,
+            alignRight = true,
+            tag = true,
+        )
+    }
+    if (items.size > chosen.size) {
+        val extra = items.size - chosen.size
+        val baseline = if (top) paint.textSize + 4f * scale + chosen.size * step else ch - 4f * scale - chosen.size * step
+        labels += OverlayLabel("+$extra more", cw - 3f * scale, baseline, SlSkippedColor, PRIORITY_EDGE, alignRight = true)
+    }
+}
 
-@Suppress("unused")
-private val poiTimeframes: List<PoiTimeframe> = PoiTimeframe.entries
+/** Draws labels by priority; a label that would overlap one already drawn is skipped. */
+private fun DrawScope.drawLabels(labels: List<OverlayLabel>, cw: Float, ch: Float, scale: Float, paint: Paint) {
+    val taken = ArrayList<RectF>()
+    val fm = paint.fontMetrics
+    val padX = 3f * scale
+    val padY = 1.5f * scale
+    for (l in labels.sortedBy { it.priority }) {
+        if (l.text.isEmpty()) continue
+        val width = paint.measureText(l.text)
+        var left = when {
+            l.alignRight -> l.x - width
+            l.centered -> l.x - width / 2f
+            else -> l.x
+        }
+        left = left.coerceIn(padX, (cw - width - padX).coerceAtLeast(padX))
+        val baseline = l.baseline.coerceIn(-fm.ascent + padY, ch - fm.descent - padY)
+        val rect = RectF(left - padX, baseline + fm.ascent - padY, left + width + padX, baseline + fm.descent + padY)
+        if (taken.any { RectF.intersects(it, rect) }) continue
+        taken += rect
+        if (l.tag) {
+            drawRoundRect(
+                color = SlTagBackground,
+                topLeft = Offset(rect.left, rect.top),
+                size = Size(rect.width(), rect.height()),
+                cornerRadius = CornerRadius(3f * scale, 3f * scale),
+            )
+            drawRoundRect(
+                color = l.color.copy(alpha = 0.6f),
+                topLeft = Offset(rect.left, rect.top),
+                size = Size(rect.width(), rect.height()),
+                cornerRadius = CornerRadius(3f * scale, 3f * scale),
+                style = Stroke(width = 1f),
+            )
+        }
+        paint.color = l.color.copy(alpha = 0.95f).toArgb()
+        drawContext.canvas.nativeCanvas.drawText(l.text, left, baseline, paint)
+    }
+}
