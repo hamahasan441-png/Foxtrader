@@ -330,11 +330,14 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
             }
             path.close()
             drawPath(path, color)
-            drawLine(color.copy(alpha = 0.7f), Offset(cx, cy), Offset(size.width, cy), 1f)
-            drawLine(colors.bearish.copy(alpha = 0.45f), Offset(cx, y(s.sl)), Offset(size.width, y(s.sl)), 1f)
-            drawLine(colors.bullish.copy(alpha = 0.45f), Offset(cx, y(s.tp)), Offset(size.width, y(s.tp)), 1f)
+            // A closed trade's lines stop at its exit; only an open trade runs to the edge.
+            val endX = s.exitTimeUtcMs?.let { x(it).coerceAtLeast(cx) } ?: size.width
+            drawLine(color.copy(alpha = 0.7f), Offset(cx, cy), Offset(endX, cy), 1f)
+            drawLine(colors.bearish.copy(alpha = 0.45f), Offset(cx, y(s.sl)), Offset(endX, y(s.sl)), 1f)
+            drawLine(colors.bullish.copy(alpha = 0.45f), Offset(cx, y(s.tp)), Offset(endX, y(s.tp)), 1f)
             val outcome = s.exitReason?.name
             if (outcome != null) {
+                val ox = endX
                 val oy = y(s.exitPrice ?: s.entry)
                 val oc = if (outcome == "TP") {
                     colors.bullish
@@ -343,7 +346,7 @@ private fun StrongLevelOverlayCanvas(state: StrongLevelViewState, settings: Stro
                 } else {
                     colors.textSecondary
                 }
-                drawCircle(color = oc, radius = 4f, center = Offset(cx, oy))
+                drawCircle(color = oc, radius = 4f, center = Offset(ox, oy))
             }
         }
     }

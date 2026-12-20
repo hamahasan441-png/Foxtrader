@@ -456,29 +456,16 @@ class StrongLevelEngine internal constructor(
 
     private fun advanceOpenTrade(candle: M1Candle, k: Int, events: MutableList<StrongLevelEvent>) {
         val rec = state.openTrade ?: return
-        val i = k
-        val i0 = rec.entryIndex
-        val d = if (rec.side == SignalSide.BUY) 1 else -1
-        var px: Double? = null
-        var why: ExitReason? = null
-        if (i > i0 && candle.timeUtcMs - rec.timeMs >= config.maxHoldMinutes * MINUTE_MS) {
-            px = candle.open
-            why = ExitReason.TIME
-        }
-        val stopLevel = if (d > 0) candle.low else candle.high
-        if (d * (stopLevel - rec.sl) <= 0.0) {
-            px = if (i > i0 && d * (candle.open - rec.sl) < 0.0) candle.open else rec.sl
-            why = ExitReason.SL
-        } else if (i > i0) {
-            val targetLevel = if (d > 0) candle.high else candle.low
-            if (d * (targetLevel - rec.tp) >= 0.0) {
-                px = rec.tp
-                why = ExitReason.TP
-            }
-        }
-        if (why != null && px != null) {
-            closeTrade(rec, candle.timeUtcMs, px, why, i, events)
-        }
+        val exit = exitOnCandle(
+            side = rec.side,
+            signalTimeUtcMs = rec.timeMs,
+            sl = rec.sl,
+            tp = rec.tp,
+            candle = candle,
+            afterEntryCandle = k > rec.entryIndex,
+            maxHoldMinutes = config.maxHoldMinutes,
+        ) ?: return
+        closeTrade(rec, candle.timeUtcMs, exit.price, exit.reason, k, events)
     }
 
     private fun closeTrade(rec: SignalRec, exitTimeMs: Long, px: Double, why: ExitReason, exitIndex: Int, events: MutableList<StrongLevelEvent>) {
@@ -522,6 +509,40 @@ class StrongLevelEngine internal constructor(
         internal const val MINUTE_MS = 60_000L
         private const val HOUR_MS = 3_600_000L
         private const val DAY_MS = 86_400_000L
+
+        /** Exit of an accepted signal on one candle: why it closed and at what price. */
+        internal data class Exit(val reason: ExitReason, val price: Double)
+
+        /**
+         * The exit rule for an accepted signal on one M1 candle (reference.py follow-up).
+         * The engine uses it for its own open trade, and the controller uses it for
+         * a stored open trade that a rebuilt engine no longer tracks, so both close
+         * the same way. On the entry candle only the stop counts.
+         */
+        internal fun exitOnCandle(
+            side: SignalSide,
+            signalTimeUtcMs: Long,
+            sl: Double,
+            tp: Double,
+            candle: M1Candle,
+            afterEntryCandle: Boolean,
+            maxHoldMinutes: Int,
+        ): Exit? {
+            val d = if (side == SignalSide.BUY) 1 else -1
+            var exit: Exit? = null
+            if (afterEntryCandle && candle.timeUtcMs - signalTimeUtcMs >= maxHoldMinutes * MINUTE_MS) {
+                exit = Exit(ExitReason.TIME, candle.open)
+            }
+            val stopLevel = if (d > 0) candle.low else candle.high
+            if (d * (stopLevel - sl) <= 0.0) {
+                val px = if (afterEntryCandle && d * (candle.open - sl) < 0.0) candle.open else sl
+                exit = Exit(ExitReason.SL, px)
+            } else if (afterEntryCandle) {
+                val targetLevel = if (d > 0) candle.high else candle.low
+                if (d * (targetLevel - tp) >= 0.0) exit = Exit(ExitReason.TP, tp)
+            }
+            return exit
+        }
 
         /** Restore an engine from bytes produced by [snapshotBytes]. */
         fun fromSnapshotBytes(bytes: ByteArray): StrongLevelEngine {

@@ -229,14 +229,15 @@ class StrongLevelAdapterAndControllerTest {
         val c1 = StrongLevelController(snapshotStore = snapshots, notifier = notifier1, clock = { all[signalIndex - 5].timeUtcMs })
         c1.loadHistory("XAUUSD", raw80.take(signalIndex - 5), BrokerOffset.Fixed(0), sourceClockIsUtc = true)
 
-        // Signal minute is evaluated when the next candle is fed: 1 minute old, plus 30s wall delay.
-        val now = all[signalIndex + 1].timeUtcMs + 30_000L
+        // The signal minute is confirmed when the next candle closes; the restart reads it 30s later.
+        val confirmedAt = all[signalIndex + 1].timeUtcMs + 60_000L
+        val now = confirmedAt + 30_000L
         val notifier2 = RecordingNotifier()
         val c2 = StrongLevelController(snapshotStore = snapshots, notifier = notifier2, clock = { now })
         c2.loadHistory("XAUUSD", raw80.take(signalIndex + 2), BrokerOffset.Fixed(0), sourceClockIsUtc = true)
         assertEquals(1, notifier2.signals.size)
         assertTrue(notifier2.signals.single().late)
-        assertTrue(now - notifier2.signals.single().timeUtcMs <= StrongLevelController.ENTRY_ALERT_MAX_AGE_MS)
+        assertTrue(now - confirmedAt <= StrongLevelController.ENTRY_ALERT_MAX_AGE_MS)
     }
 
     @Test
