@@ -20,6 +20,10 @@ enum class SignalProfile { SCALPING, INTRADAY, SWING }
 @Serializable
 enum class LitBreakMode { SHADOW, BODY, BODY_PLUS_SWEEP }
 
+/** How Community Outlook sentiment is applied to LiT May Madness arrows. */
+@Serializable
+enum class LitSentimentMode { OFF, LABEL, FILTER }
+
 /** Institutional point-of-interest classification exposed to chart/replay. */
 @Serializable
 enum class LitPoiKind { DECISIONAL, EXTREME, BREAKER, FLIP }
@@ -119,6 +123,16 @@ data class LitConfig(
 
     /** Trailing bars re-analysed as live on every update. */
     val liveWindowBars: Int = LIT_MAY_MADNESS_LIVE_BARS,
+
+    /**
+     * Contrarian Myfxbook Community Outlook check on each signal. LABEL tags
+     * arrows with the crowd reading; FILTER also hides signals on the crowd's
+     * side. It never changes the structural engine or its signals.
+     */
+    val sentimentMode: LitSentimentMode = LitSentimentMode.LABEL,
+
+    /** Crowd share (percent long or short) that counts as lopsided. */
+    val sentimentCrowdPct: Int = 60,
 ) {
     fun sanitized(): LitConfig = copy(
         minConfidence = minConfidence.coerceIn(50, 95),
@@ -138,6 +152,7 @@ data class LitConfig(
         poiDivergenceRsiPeriod = poiDivergenceRsiPeriod.coerceIn(2, 100),
         poiDivergenceMinRsiGap = poiDivergenceMinRsiGap.coerceIn(0.0, 30.0),
         liveWindowBars = liveWindowBars.coerceIn(20, 2_000),
+        sentimentCrowdPct = sentimentCrowdPct.coerceIn(55, 85),
     )
 
     companion object {
@@ -202,6 +217,18 @@ fun LitConfig.asLitMayMadnessSignalConfig(): LitConfig = sanitized().copy(
     historicalSignals = true,
     liveWindowBars = LIT_MAY_MADNESS_LIVE_BARS,
 )
+
+/**
+ * The settings that decide which LiT signals exist. Sentiment only tags or
+ * hides arrows at display time, so changing it must not rescan history or
+ * reset the live signal archive.
+ */
+fun LitConfig.structuralKey(): LitConfig = copy(
+    sentimentMode = LitSentimentMode.LABEL,
+    sentimentCrowdPct = SENTIMENT_KEY_CROWD_PCT,
+)
+
+private const val SENTIMENT_KEY_CROWD_PCT = 60
 
 /** User-editable SMT synchronization/divergence settings. */
 @Serializable

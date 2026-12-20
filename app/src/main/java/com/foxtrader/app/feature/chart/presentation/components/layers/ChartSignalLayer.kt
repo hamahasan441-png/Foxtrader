@@ -182,8 +182,9 @@ internal fun DrawScope.drawSignalMarkers(
                 textSize = SIGNAL_LABEL_TEXT_DP * scale,
                 chartHeight = ch,
             )?.let { safeLabelY ->
+                val crowd = signal.sentimentNote?.let { " · $it" }.orEmpty()
                 drawContext.canvas.nativeCanvas.drawText(
-                    "$letter $confidencePercent%",
+                    "$letter $confidencePercent%$crowd",
                     x,
                     safeLabelY,
                     LiveSignalLabelPaint,

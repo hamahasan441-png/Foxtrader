@@ -328,6 +328,8 @@ data class ChartUiState(
     val activeTool: DrawingToolType? = null,
     val showDrawingToolbar: Boolean = false,
     val indicators: IndicatorToggles = IndicatorToggles(),
+    /** Community Outlook history and settings for the LiT May Madness sentiment check. */
+    val litSentiment: LitSentimentState = LitSentimentState(),
     val showIndicatorPanel: Boolean = false,
     val showSymbolPicker: Boolean = false,
     val showCalculator: Boolean = false,

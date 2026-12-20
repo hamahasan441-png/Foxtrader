@@ -42,6 +42,11 @@ data class ChartSignal(
      * source except LITX.
      */
     val variant: String? = null,
+    /**
+     * Compact crowd-sentiment tag drawn next to a LiT May Madness arrow, e.g.
+     * "CROWD 72%L ✓". Added at display time only; never stored or scored.
+     */
+    val sentimentNote: String? = null,
 ) {
     /** Risk (entry → stop) in price units, or null when no stop is defined. */
     val risk: Double? get() = if (sl == 0.0) null else kotlin.math.abs(entry - sl)

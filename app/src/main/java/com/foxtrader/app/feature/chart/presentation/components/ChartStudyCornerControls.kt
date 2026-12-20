@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.foxtrader.app.domain.model.LitConfig
+import com.foxtrader.app.domain.model.LitSentimentMode
 import com.foxtrader.app.domain.model.LitXConfig
 import com.foxtrader.app.domain.model.LitXGrade
 import com.foxtrader.app.domain.model.LitXMode
@@ -359,6 +360,28 @@ private fun StudySettingsCard(
                         DoubleStepper("Min RSI gap", litConfig.poiDivergenceMinRsiGap, 0.5, 0.0, 30.0) { value ->
                             onLitConfigChange(litConfig.copy(poiDivergenceMinRsiGap = value).sanitized())
                         }
+                    }
+                    LitSentimentModeSelector(litConfig.sentimentMode) { mode ->
+                        onLitConfigChange(litConfig.copy(sentimentMode = mode).sanitized())
+                    }
+                    if (litConfig.sentimentMode != LitSentimentMode.OFF) {
+                        IntStepper("Crowd threshold %", litConfig.sentimentCrowdPct, 55, 85) { value ->
+                            onLitConfigChange(litConfig.copy(sentimentCrowdPct = value).sanitized())
+                        }
+                        Text(
+                            text = "Myfxbook crowd, read contrarian: ${litConfig.sentimentCrowdPct}%+ long favours " +
+                                "SELL, ${litConfig.sentimentCrowdPct}%+ short favours BUY. Each arrow uses the " +
+                                "reading known when its candle closed; older candles show CROWD ?. " +
+                                (
+                                    if (litConfig.sentimentMode == LitSentimentMode.FILTER) {
+                                        "Filter hides signals on the crowd's side."
+                                    } else {
+                                        "Label only tags arrows."
+                                    }
+                                    ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
                     }
                     Text(
                         text = "Hard sequence: pullback → IDM sweep/reclaim → BOS → CHOCH + displacement → POI/SCOB → first retest" +
@@ -1320,6 +1343,37 @@ private fun SignalProfileSelector(
                         .clip(RoundedCornerShape(6.dp))
                         .background(if (active) colors.accentMuted else colors.surface)
                         .clickable { onSelect(profile) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LitSentimentModeSelector(selected: LitSentimentMode, onSelect: (LitSentimentMode) -> Unit) {
+    val colors = FoxTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Crowd sentiment", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            LitSentimentMode.entries.forEach { mode ->
+                val active = mode == selected
+                Text(
+                    text = when (mode) {
+                        LitSentimentMode.OFF -> "Off"
+                        LitSentimentMode.LABEL -> "Label"
+                        LitSentimentMode.FILTER -> "Filter"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) colors.accent else colors.textSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) colors.accentMuted else colors.surface)
+                        .clickable { onSelect(mode) }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 )
             }

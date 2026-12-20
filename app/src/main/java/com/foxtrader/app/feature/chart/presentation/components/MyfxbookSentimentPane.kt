@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.foxtrader.app.data.remote.api.MyfxbookSentimentSource
 import com.foxtrader.app.domain.sentiment.OutlookReading
+import com.foxtrader.app.domain.sentiment.SentimentLitGate
 import com.foxtrader.app.ui.theme.FoxTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -92,6 +93,12 @@ fun MyfxbookSentimentPane(symbol: String, modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            Text(
+                SentimentLitGate.biasText(current.longPct, current.shortPct),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+            )
             Text(
                 current.source + " · not a price signal",
                 style = MaterialTheme.typography.labelSmall,
