@@ -13,6 +13,7 @@ import com.foxtrader.app.domain.model.ConnectionState
 import com.foxtrader.app.domain.model.DataProvider
 import com.foxtrader.app.domain.model.Direction
 import com.foxtrader.app.domain.model.LitConfig
+import com.foxtrader.app.domain.model.LitHtfContext
 import com.foxtrader.app.domain.model.asLitMayMadnessSignalConfig
 import com.foxtrader.app.domain.model.LitXConfig
 import com.foxtrader.app.domain.model.SmsConfig
@@ -629,13 +630,14 @@ class ChartViewModel @Inject constructor(
         // are independently trimmed to their own confirmed prefixes.
         val confirmedStamp = signalCandles.lastOrNull()?.timestamp
         val htfKey = confirmedStamp?.let { "$symbol|$timeframe|$it" }
-        if (ind.tradePro && htfKey != null && htfKey != htfContextKey) {
+        if ((ind.tradePro || ind.lit) && htfKey != null && htfKey != htfContextKey) {
             htfContextCache = mtfContextProvider.getHtfContext(symbol, timeframe)
             htfContextKey = htfKey
         }
         val confirmedHtfContext = htfContextCache.mapValues { (tf, series) ->
             ConfirmedBarPolicy.confirmedPrefix(series, tf, signalNow)
         }.filterValues { it.isNotEmpty() }
+        val litHtf = litHtfContext(confirmedHtfContext, timeframe)
 
         val tradeProBase = if (ind.tradePro && signalCandles.isNotEmpty()) {
             withContext(defaultDispatcher) {
@@ -663,6 +665,7 @@ class ChartViewModel @Inject constructor(
                         timeframe,
                         signalCandles,
                         appPreferences.litConfig.value.asLitMayMadnessSignalConfig(),
+                        litHtf,
                     )
                 }
             }
@@ -959,6 +962,7 @@ class ChartViewModel @Inject constructor(
                     candles = signalCandles,
                     litXConfig = litXConfig,
                     litConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig(),
+                    litHtf = litHtf,
                 )
             }
         } else {
@@ -1567,6 +1571,7 @@ class ChartViewModel @Inject constructor(
         candles: List<Candle>,
         litXConfig: LitXConfig,
         litConfig: LitConfig,
+        litHtf: LitHtfContext? = null,
     ): List<ChartSignal> = synchronized(productionHistoryLock) {
         if (candles.isEmpty() || (!indicators.litX && !indicators.lit)) {
             return@synchronized emptyList()
@@ -1652,7 +1657,8 @@ class ChartViewModel @Inject constructor(
 
                 if (indicators.lit && confirmationIndex >= litFirstWanted) {
                     containedOrNull {
-                        litEngine.analyze(symbol, timeframe, prefix, key.litConfig)
+                        // The engine reads only HTF bars closed by this prefix's last bar.
+                        litEngine.analyze(symbol, timeframe, prefix, key.litConfig, litHtf)
                     }?.signal
                         ?.takeIf {
                             it.confirmationIndex == prefix.lastIndex &&
@@ -2183,6 +2189,19 @@ class ChartViewModel @Inject constructor(
         }
     }
 
+    /**
+     * The higher timeframe used for the LiT bias: the first one at least four
+     * times the chart timeframe, else the highest available.
+     */
+    private fun litHtfContext(htf: Map<Timeframe, List<Candle>>, timeframe: Timeframe): LitHtfContext? {
+        val higher = htf.filterKeys { it.minutes > timeframe.minutes }
+        if (higher.isEmpty()) return null
+        val pick = higher.keys.sortedBy { it.minutes }
+            .firstOrNull { it.minutes >= timeframe.minutes * LIT_HTF_MIN_RATIO }
+            ?: higher.keys.maxBy { it.minutes }
+        return LitHtfContext(pick, higher.getValue(pick))
+    }
+
     fun currentLitXConfig(): LitXConfig = appPreferences.litXConfig.value.copy(enabled = true).sanitized()
     fun currentLitConfig(): LitConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig()
     fun currentSmtConfig(): SmtConfig = appPreferences.smtConfig.value.sanitized()
@@ -2612,6 +2631,9 @@ class ChartViewModel @Inject constructor(
          * LiT markers are never pruned regardless — see the eviction below.
          */
         const val PRODUCTION_HISTORY_MAX_SIGNALS = 2_000
+
+        /** LiT bias timeframe is at least this many times the chart timeframe. */
+        const val LIT_HTF_MIN_RATIO = 4
         /** Bars sampled when deriving an automatic Renko brick from volatility. */
         const val RENKO_AUTO_ATR_WINDOW = 100
 

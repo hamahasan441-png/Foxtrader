@@ -343,8 +343,17 @@ private fun StudySettingsCard(
                     ToggleRow("Require premium/discount", litConfig.requireDirectionalZone) { enabled ->
                         onLitConfigChange(litConfig.copy(requireDirectionalZone = enabled).sanitized())
                     }
-                    ToggleRow("Require SCOB", litConfig.requireScob) { enabled ->
+                    ToggleRow("Higher-timeframe bias", litConfig.requireHtfBias) { enabled ->
+                        onLitConfigChange(litConfig.copy(requireHtfBias = enabled).sanitized())
+                    }
+                    ToggleRow("Internal CHOCH confirmation", litConfig.requireConfirmation) { enabled ->
+                        onLitConfigChange(litConfig.copy(requireConfirmation = enabled).sanitized())
+                    }
+                    ToggleRow("Strong-body confirmation candle", litConfig.requireScob) { enabled ->
                         onLitConfigChange(litConfig.copy(requireScob = enabled).sanitized())
+                    }
+                    ToggleRow("London / New York only", litConfig.sessionFilter) { enabled ->
+                        onLitConfigChange(litConfig.copy(sessionFilter = enabled).sanitized())
                     }
                     ToggleRow("POI divergence confirmation", litConfig.requirePoiDivergence) { enabled ->
                         onLitConfigChange(litConfig.copy(requirePoiDivergence = enabled).sanitized())
@@ -361,8 +370,12 @@ private fun StudySettingsCard(
                         }
                     }
                     Text(
-                        text = "Hard sequence: pullback → IDM sweep/reclaim → BOS → CHOCH + displacement → POI/SCOB → first retest" +
-                            (if (litConfig.requirePoiDivergence) " → RSI divergence." else "."),
+                        text = "Sequence: BOS/CHOCH with displacement → extreme POI at the leg origin → first pullback " +
+                            "(IDM) swept → POI tapped → " +
+                            (if (litConfig.requireConfirmation) "internal CHOCH inside the POI" else "rejection candle") +
+                            (if (litConfig.requireHtfBias) " → HTF bias agrees" else "") +
+                            (if (litConfig.requirePoiDivergence) " → RSI divergence." else ".") +
+                            " Stop beyond the reaction; target the first liquidity that pays the min R:R.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )

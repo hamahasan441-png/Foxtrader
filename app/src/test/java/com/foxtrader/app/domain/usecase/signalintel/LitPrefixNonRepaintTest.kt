@@ -211,14 +211,17 @@ class LitPrefixNonRepaintTest {
             for (end in WARMUP..series.size) {
                 val signal = engine.analyze(SYMBOL, Timeframe.M15, series.subList(0, end), litConfig)
                     .signal ?: continue
-                // The documented chronology: sweep precedes shift precedes
-                // confirmation. Any inversion means the sequence gate let an
-                // impossible ordering through.
-                if (signal.sweepIndex > signal.shiftIndex) {
-                    offenders += "seed=$seed bars=$end sweep=${signal.sweepIndex} > shift=${signal.shiftIndex}"
+                // The documented chronology: the structure break (shift)
+                // precedes the IDM sweep, which precedes or is the
+                // confirmation. Any inversion means an impossible ordering.
+                if (signal.shiftIndex >= signal.sweepIndex) {
+                    offenders += "seed=$seed bars=$end shift=${signal.shiftIndex} >= sweep=${signal.sweepIndex}"
                 }
-                if (signal.shiftIndex > signal.confirmationIndex) {
-                    offenders += "seed=$seed bars=$end shift=${signal.shiftIndex} > confirm=${signal.confirmationIndex}"
+                if (signal.sweepIndex > signal.confirmationIndex) {
+                    offenders += "seed=$seed bars=$end sweep=${signal.sweepIndex} > confirm=${signal.confirmationIndex}"
+                }
+                if (signal.confirmationIndex != end - 1) {
+                    offenders += "seed=$seed bars=$end confirm=${signal.confirmationIndex} is not the newest bar"
                 }
             }
         }

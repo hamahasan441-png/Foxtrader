@@ -119,6 +119,22 @@ data class LitConfig(
 
     /** Trailing bars re-analysed as live on every update. */
     val liveWindowBars: Int = LIT_MAY_MADNESS_LIVE_BARS,
+
+    /**
+     * Require the higher-timeframe structure to point the same way. Applied
+     * only when a higher-timeframe series is supplied (the live chart); the
+     * backtest, scanner and agent run without one.
+     */
+    val requireHtfBias: Boolean = true,
+
+    /**
+     * Enter on an internal change of character inside the POI. Off enters on
+     * the first rejection candle at the POI instead.
+     */
+    val requireConfirmation: Boolean = true,
+
+    /** Below H1, accept confirmations only in the London and New York sessions (UTC). */
+    val sessionFilter: Boolean = false,
 ) {
     fun sanitized(): LitConfig = copy(
         minConfidence = minConfidence.coerceIn(50, 95),
@@ -346,6 +362,14 @@ data class LitSignal(
     val timestamp: Long,
     val confirmations: List<String>,
     val rationale: String,
+    /** The next liquidity beyond [takeProfit], when there is one. */
+    val takeProfit2: Double? = null,
+)
+
+/** A higher-timeframe series for the LiT bias check. Bars not yet closed are ignored by the engine. */
+data class LitHtfContext(
+    val timeframe: Timeframe,
+    val candles: List<Candle>,
 )
 
 data class LitAnalysis(
