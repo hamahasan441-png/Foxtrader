@@ -69,6 +69,12 @@ data class ScalpFvgConfig(
  * leave about +0.01R, so M15 is the recommended timeframe. Without the H1
  * trend or the session filter the rule loses money.
  *
+ * Forex and gold do NOT show this edge. On HistData 1m data (Jan 2022 – Mar
+ * 2025) for XAUUSD, EURUSD, GBPUSD and USDJPY, with 0.005% cost per side, the
+ * same M15 rule lost about −0.03R per trade in the first two years and was
+ * flat (−0.02R) in the last year; on M5 it lost −0.09R to −0.18R. Treat it as a
+ * crypto-only strategy until a forex test says otherwise.
+ *
  * Non-repainting: everything is computed from candles[0..index]. HTF bars are
  * built from the chart candles and an HTF bar counts only after it has closed.
  */

@@ -208,7 +208,7 @@ class StrategyLibrary @Inject constructor(
         )
         StrategyType.SCALP_FVG -> Metadata(
             name = "Scalp FVG Package (M15)",
-            description = "Intraday scalp: displacement FVG in the completed-H1 trend during London/New York, limit at the gap edge, stop beyond the pattern, 2R target. Best on M15; needs an intraday chart.",
+            description = "Intraday crypto scalp: displacement FVG in the completed-H1 trend during London/New York, limit at the gap edge, stop beyond the pattern, 2R target. Best on M15; needs an intraday chart. Tested positive on crypto only: it lost money on forex and gold.",
             minimumBars = 60,
         )
     }

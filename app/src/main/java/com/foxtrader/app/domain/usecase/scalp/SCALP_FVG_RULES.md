@@ -32,6 +32,15 @@ The signal appears on the fill bar, with the gap edge as its entry. If that bar 
 
 - **Kotlin parity:** this engine replayed over the same M15 data gave 988 trades at +0.097R per trade.
 - **Robustness:** the result holds when the settings move a little (displacement 1.25–1.5, expiry 6–24 bars, target 2–3R, minimum stop 0.15–0.4%).
+- **Forex and gold: no edge.** HistData 1m data (Jan 2022 – Mar 2025) for XAUUSD, EURUSD, GBPUSD and USDJPY was tested with 0.005% cost per side. The first two years were in-sample, the last year out-of-sample.
+
+| Setting | Trades (in / out) | R per trade (in / out) |
+|---|---|---|
+| M15, same rules, no minimum stop | 959 / 499 | −0.030 / −0.020 |
+| M15, cost 0.01% per side | 959 / 499 | −0.092 / −0.098 |
+| M5, same rules | 1846 / 955 | −0.086 / −0.181 |
+
+  Only USDJPY was positive. Treat Scalp FVG as a crypto strategy.
 - **Limits:**
   - The edge needs low costs: limit entries and a maker-fee or tight-spread account.
   - On M5, fees take almost all of it.
