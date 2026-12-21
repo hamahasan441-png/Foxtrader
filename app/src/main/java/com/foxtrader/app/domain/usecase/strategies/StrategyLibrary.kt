@@ -206,5 +206,10 @@ class StrategyLibrary @Inject constructor(
             description = "Pattern package: FVG execution with structure, liquidity, OB/breaker/IFVG/BPR and technical market context.",
             minimumBars = 60,
         )
+        StrategyType.SCALP_FVG -> Metadata(
+            name = "Scalp FVG Package (M15)",
+            description = "Intraday scalp: displacement FVG in the completed-H1 trend during London/New York, limit at the gap edge, stop beyond the pattern, 2R target. Best on M15; needs an intraday chart.",
+            minimumBars = 60,
+        )
     }
 }

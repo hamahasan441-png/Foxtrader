@@ -13,4 +13,5 @@ enum class StrategyType(val label: String) {
     LITX("LIT X"),
     ICHIMOKU("Ichimoku"),
     PATTERN("Pattern"),
+    SCALP_FVG("Scalp FVG"),
 }

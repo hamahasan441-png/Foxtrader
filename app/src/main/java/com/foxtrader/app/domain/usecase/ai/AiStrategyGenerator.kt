@@ -171,6 +171,8 @@ class AiStrategyGenerator @Inject constructor(
             StrategyType.PATTERN -> {
                 if (regime == MarketRegime.RANGING) score += 15
             }
+            // An intraday scalp: its fit depends on the timeframe, not the regime.
+            StrategyType.SCALP_FVG -> Unit
             StrategyType.SMART_MONEY,
             StrategyType.LIT,
             StrategyType.LITX,

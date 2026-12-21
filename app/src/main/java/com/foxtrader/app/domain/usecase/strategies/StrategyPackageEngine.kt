@@ -23,6 +23,7 @@ import com.foxtrader.app.domain.usecase.indicators.IchimokuCloud
 import com.foxtrader.app.domain.usecase.indicators.TechnicalIndicators
 import com.foxtrader.app.domain.usecase.litx.LitXEngine
 import com.foxtrader.app.domain.usecase.patterns.CandlePatternDetector
+import com.foxtrader.app.domain.usecase.scalp.ScalpFvgEngine
 import com.foxtrader.app.domain.usecase.sessions.SessionDetector
 import com.foxtrader.app.domain.usecase.signalintel.LitEngine
 import com.foxtrader.app.domain.usecase.smc.SmcDetector
@@ -66,6 +67,7 @@ class StrategyPackageEngine(
     private val sessionDetector: SessionDetector = SessionDetector(),
     private val candlePatternDetector: CandlePatternDetector = CandlePatternDetector(),
     private val wyckoffDetector: WyckoffDetector = WyckoffDetector(),
+    private val scalpFvgEngine: ScalpFvgEngine = ScalpFvgEngine(),
 ) {
 
     data class TechnicalPackage(
@@ -158,6 +160,7 @@ class StrategyPackageEngine(
             StrategyType.ICHIMOKU -> SpecificResult(ichimokuTrendSignal(core))
             StrategyType.CONFLUENCE -> SpecificResult(confluenceSignal(core))
             StrategyType.PATTERN -> SpecificResult(fvgRetestSignal(core))
+            StrategyType.SCALP_FVG -> SpecificResult(scalpFvgEngine.signal(visible, index, timeframe))
         }
 
         val evidence = buildEvidence(core)
