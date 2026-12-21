@@ -45,44 +45,6 @@ object MyfxbookOutlook {
         return bySymbol.values.toList()
     }
 
-    /**
-     * Stored snapshots for [symbol] from the FoxTrader sentiment API, oldest
-     * first. Uses the `points` history and the current `rows` entry. Returns
-     * null when the payload holds no real reading for the symbol.
-     */
-    fun parseApiHistory(json: String, symbol: String): OutlookHistory? {
-        val wanted = normalize(symbol)
-        val byTime = java.util.TreeMap<Long, OutlookPoint>()
-        for (section in listOf("rows", "points")) {
-            for (obj in objectsIn(json, section)) {
-                val rowSymbol = symbolField.find(obj)?.groupValues?.getOrNull(1) ?: continue
-                if (normalize(rowSymbol) != wanted) continue
-                val longPct = longField.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: continue
-                val shortPct = shortField.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: continue
-                val at = collectedField.find(obj)?.groupValues?.getOrNull(1)?.let(::epochMs) ?: continue
-                accept(rowSymbol, longPct, shortPct, "FoxTrader sentiment API") ?: continue
-                byTime[at] = OutlookPoint(at, longPct, shortPct)
-            }
-        }
-        if (byTime.isEmpty()) return null
-        val newest = byTime.lastKey()
-        val confirmed = lastSuccessField.find(json)?.groupValues?.getOrNull(1)?.let(::epochMs)
-        return OutlookHistory(
-            symbol = wanted,
-            points = byTime.values.toList(),
-            confirmedThroughMs = maxOf(newest, confirmed ?: newest),
-            source = "FoxTrader sentiment API",
-        )
-    }
-
-    /** A single live reading, known only from [atMs] on. */
-    fun historyOf(reading: OutlookReading, atMs: Long): OutlookHistory = OutlookHistory(
-        symbol = reading.symbol,
-        points = listOf(OutlookPoint(atMs, reading.longPct, reading.shortPct)),
-        confirmedThroughMs = atMs,
-        source = reading.source,
-    )
-
     fun forSymbol(readings: List<OutlookReading>, symbol: String): OutlookReading? {
         val wanted = normalize(symbol)
         return readings.firstOrNull { it.symbol == wanted }
@@ -90,20 +52,6 @@ object MyfxbookOutlook {
 
     fun normalize(symbol: String): String =
         symbol.uppercase().filter { it.isLetterOrDigit() || it == '.' }
-
-    private val collectedField = Regex(""""collectedAt"\s*:\s*"([^"]{10,40})"""")
-    private val lastSuccessField = Regex(""""lastSuccessAt"\s*:\s*"([^"]{10,40})"""")
-    private val flatObject = Regex("""\{[^{}]*\}""")
-
-    /** Flat objects inside the JSON array named [key]; the API's rows hold no nesting. */
-    private fun objectsIn(json: String, key: String): List<String> {
-        val start = Regex(""""$key"\s*:\s*\[""").find(json) ?: return emptyList()
-        val end = json.indexOf(']', start.range.last + 1).takeIf { it >= 0 } ?: return emptyList()
-        return flatObject.findAll(json.substring(start.range.last + 1, end)).map { it.value }.toList()
-    }
-
-    private fun epochMs(iso: String): Long? =
-        runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull()
 
     private fun side(chunk: String, name: String): Double? {
         val match = Regex("$name</td>\\s*<td>(\\d{1,3}(?:\\.\\d+)?)%", RegexOption.IGNORE_CASE).find(chunk)

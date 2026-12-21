@@ -43,25 +43,4 @@ class MyfxbookOutlookTest {
         assertEquals(21.0, reading?.shortPct ?: 0.0, 0.0)
         assertNull(MyfxbookOutlook.forSymbol(MyfxbookOutlook.parseApi("""{"symbols":[]}"""), "EURUSD"))
     }
-
-    @Test
-    fun apiHistoryIsOrderedPerSymbolAndConfirmedByTheLastScan() {
-        val json = """
-            {"status":{"status":"ok","lastSuccessAt":"2026-12-20T12:30:00Z"},
-             "rows":[{"symbol":"EURUSD","longPct":70,"shortPct":30,"collectedAt":"2026-12-20T12:00:00Z"}],
-             "events":[{"symbol":"EURUSD","previousLong":1}],
-             "points":[
-               {"symbol":"EURUSD","longPct":62,"shortPct":38,"collectedAt":"2026-12-20T11:00:00Z"},
-               {"symbol":"GBPUSD","longPct":40,"shortPct":60,"collectedAt":"2026-12-20T11:30:00Z"},
-               {"symbol":"EURUSD","longPct":150,"shortPct":38,"collectedAt":"2026-12-20T11:15:00Z"},
-               {"symbol":"EURUSD","longPct":70,"shortPct":30,"collectedAt":"2026-12-20T12:00:00Z"}
-             ]}
-        """.trimIndent()
-        val history = MyfxbookOutlook.parseApiHistory(json, "eur/usd")!!
-        assertEquals("EURUSD", history.symbol)
-        assertEquals(listOf(62.0, 70.0), history.points.map { it.longPct })
-        assertEquals(java.time.Instant.parse("2026-12-20T11:00:00Z").toEpochMilli(), history.points[0].collectedAtMs)
-        assertEquals(java.time.Instant.parse("2026-12-20T12:30:00Z").toEpochMilli(), history.confirmedThroughMs)
-        assertNull(MyfxbookOutlook.parseApiHistory(json, "USDJPY"))
-    }
 }

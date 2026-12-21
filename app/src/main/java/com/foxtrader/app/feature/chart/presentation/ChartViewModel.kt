@@ -2,7 +2,6 @@ package com.foxtrader.app.feature.chart.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.foxtrader.app.data.remote.api.MyfxbookSentimentSource
 import com.foxtrader.app.data.remote.websocket.MarketWebSocket
 import com.foxtrader.app.data.alerts.AlertDispatcher
 import com.foxtrader.app.di.DefaultDispatcher
@@ -14,11 +13,7 @@ import com.foxtrader.app.domain.model.ConnectionState
 import com.foxtrader.app.domain.model.DataProvider
 import com.foxtrader.app.domain.model.Direction
 import com.foxtrader.app.domain.model.LitConfig
-import com.foxtrader.app.domain.model.LitSentimentMode
 import com.foxtrader.app.domain.model.asLitMayMadnessSignalConfig
-import com.foxtrader.app.domain.model.structuralKey
-import com.foxtrader.app.domain.sentiment.MyfxbookOutlook
-import com.foxtrader.app.domain.sentiment.OutlookHistory
 import com.foxtrader.app.domain.model.LitXConfig
 import com.foxtrader.app.domain.model.SmsConfig
 import com.foxtrader.app.domain.model.SmtConfig
@@ -92,10 +87,8 @@ import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -103,10 +96,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -439,7 +429,6 @@ class ChartViewModel @Inject constructor(
                 }
             }
             .launchIn(viewModelScope)
-        observeLitSentiment()
         appPreferences.strategyBlueprints
             .onEach { blueprints ->
                 val previousState = _uiState.value
@@ -1129,7 +1118,7 @@ class ChartViewModel @Inject constructor(
             configuration = LiveSignalConfiguration(
                 indicators = ind,
                 litXConfig = litXConfig,
-                litConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig().structuralKey(),
+                litConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig(),
                 smtConfig = appPreferences.smtConfig.value.sanitized(),
             ),
         )
@@ -1592,7 +1581,7 @@ class ChartViewModel @Inject constructor(
             litXEnabled = indicators.litX,
             litEnabled = indicators.lit,
             litXConfig = litXConfig.copy(enabled = true).sanitized(),
-            litConfig = litConfig.asLitMayMadnessSignalConfig().structuralKey(),
+            litConfig = litConfig.asLitMayMadnessSignalConfig(),
         )
         if (productionHistoryKey != key) {
             productionHistoryKey = key
@@ -2194,57 +2183,6 @@ class ChartViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Keeps Community Outlook history for the LiT sentiment check while LiT May
-     * Madness is on and the check is not OFF. Settings apply at once; the
-     * history reloads on a symbol change and every five minutes.
-     */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun observeLitSentiment() {
-        appPreferences.litConfig
-            .onEach { config ->
-                val clean = config.sanitized()
-                val current = _uiState.value.litSentiment
-                if (current.mode != clean.sentimentMode || current.crowdPct != clean.sentimentCrowdPct) {
-                    _uiState.value = _uiState.value.copy(
-                        litSentiment = current.copy(mode = clean.sentimentMode, crowdPct = clean.sentimentCrowdPct),
-                    )
-                }
-            }
-            .launchIn(viewModelScope)
-
-        combine(
-            _uiState.map { it.symbol.trim().uppercase() to it.indicators.lit }.distinctUntilChanged(),
-            appPreferences.litConfig.map { it.sentimentMode != LitSentimentMode.OFF }.distinctUntilChanged(),
-        ) { (symbol, litOn), wanted -> if (litOn && wanted && symbol.isNotEmpty()) symbol else null }
-            .distinctUntilChanged()
-            .flatMapLatest { symbol ->
-                if (symbol == null) {
-                    flowOf<Pair<OutlookHistory?, String>>(null to "")
-                } else {
-                    flow<Pair<OutlookHistory?, String>> {
-                        while (true) {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching { MyfxbookSentimentSource.loadHistory(symbol) }
-                            }
-                            emit(result.getOrNull() to (result.exceptionOrNull()?.message ?: ""))
-                            delay(LIT_SENTIMENT_REFRESH_MS)
-                        }
-                    }
-                }
-            }
-            .onEach { (history, message) ->
-                val current = _uiState.value.litSentiment
-                val symbol = MyfxbookOutlook.normalize(_uiState.value.symbol)
-                // A failed refresh keeps the last good history for the same symbol.
-                val kept = history ?: current.history?.takeIf { message.isNotEmpty() && it.symbol == symbol }
-                _uiState.value = _uiState.value.copy(
-                    litSentiment = current.copy(history = kept, message = message),
-                )
-            }
-            .launchIn(viewModelScope)
-    }
-
     fun currentLitXConfig(): LitXConfig = appPreferences.litXConfig.value.copy(enabled = true).sanitized()
     fun currentLitConfig(): LitConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig()
     fun currentSmtConfig(): SmtConfig = appPreferences.smtConfig.value.sanitized()
@@ -2674,10 +2612,6 @@ class ChartViewModel @Inject constructor(
          * LiT markers are never pruned regardless — see the eviction below.
          */
         const val PRODUCTION_HISTORY_MAX_SIGNALS = 2_000
-
-        /** Community Outlook refresh for the LiT sentiment check; the collector scans every five minutes. */
-        const val LIT_SENTIMENT_REFRESH_MS = 300_000L
-
         /** Bars sampled when deriving an automatic Renko brick from volatility. */
         const val RENKO_AUTO_ATR_WINDOW = 100
 
