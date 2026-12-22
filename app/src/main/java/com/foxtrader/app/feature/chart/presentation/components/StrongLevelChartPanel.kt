@@ -45,8 +45,10 @@ import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelLotSize
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelStrategy
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelTradeStats
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelV2
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import com.foxtrader.app.domain.usecase.stronglevel.SymbolContractSpec
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelFormat
@@ -137,7 +139,7 @@ fun StrongLevelChartPanel(
                         .padding(start = 10.dp, end = 2.dp),
                 )
             }
-            if (!expanded) state?.let { tradeStatsText(it) }?.let { Line(it, colors.textSecondary) }
+            if (!expanded && state != null) tradeStatsText(state, settings).forEach { Line(it, colors.textSecondary) }
             if (expanded) {
                 Summary(def, symbol, state, settings, livePrice, onUpdateSettings, onToggleSymbol)
                 Column(
@@ -259,9 +261,10 @@ private fun SignalLine(symbol: String, state: StrongLevelViewState, livePrice: D
 @Composable
 private fun Details(symbol: String, state: StrongLevelViewState, livePrice: Double?) {
     SignalCard(symbol, state, livePrice)
-    tradeStatsText(state)?.let { stats ->
+    val stats = tradeStatsText(state, StrongLevelSettings())
+    if (stats.isNotEmpty()) {
         Section("Trades on the chart") {
-            Line(stats, FoxTheme.colors.textSecondary)
+            stats.forEach { Line(it, FoxTheme.colors.textSecondary) }
             Line("Gross result, before spread and costs. Hollow arrows were found on chart candles, not on M1.", FoxTheme.colors.textMuted)
         }
     }
@@ -399,8 +402,9 @@ private fun InfoText(state: StrongLevelViewState?) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
         )
+        Text(StrongLevelV2.INFO, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         if (state?.weakerEvidence == true) {
-            Line("EURUSD is offered with weaker evidence than XAUUSD.", colors.bearishText)
+            Line("EURUSD is offered with weaker evidence than XAUUSD. V2 was not tested on EURUSD.", colors.bearishText)
         }
     }
 }
@@ -430,7 +434,8 @@ private fun SettingsSection(
         SettingSwitch("Closed notification", settings.closedNotifications) { onUpdate { s -> s.copy(closedNotifications = it) } }
         SettingSwitch("Show levels", settings.overlayLevels) { onUpdate { s -> s.copy(overlayLevels = it) } }
         SettingSwitch("Show fresh POI zones", settings.overlayPois) { onUpdate { s -> s.copy(overlayPois = it) } }
-        SettingSwitch("Show signals", settings.overlaySignals) { onUpdate { s -> s.copy(overlaySignals = it) } }
+        SettingSwitch("Show V2 and LiT trades (no alerts)", settings.overlayV2) { onUpdate { s -> s.copy(overlayV2 = it) } }
+        SettingSwitch("Show V1 signals", settings.overlaySignals) { onUpdate { s -> s.copy(overlaySignals = it) } }
         Line("Strategy parameters (read-only)", colors.textSecondary)
         Text(
             "ATR ${cfg.atrPeriod} (Wilder, M15) · daily pivot ${cfg.dailyPivotBars} bars/side · H4 pivot ${cfg.h4PivotBars} bars/side · " +
@@ -497,11 +502,17 @@ private fun scanText(state: StrongLevelViewState): String {
     return "${state.scanCandles} $tf candles"
 }
 
-/** "42 trades · 45% won · +12.30R", or null before the first closed trade. */
-private fun tradeStatsText(state: StrongLevelViewState): String? {
-    val stats = StrongLevelTradeStats.of(state.signals)
+/** "V2 42 trades · 45% won · +12.30R" for each strategy shown that has a closed trade. */
+private fun tradeStatsText(state: StrongLevelViewState, settings: StrongLevelSettings): List<String> {
+    val all = (if (settings.overlaySignals) state.signals else emptyList()) +
+        if (settings.overlayV2) state.v2Signals else emptyList()
+    return StrongLevelStrategy.entries.mapNotNull { s -> statsLine(s, all.filter { it.strategy == s }) }
+}
+
+private fun statsLine(strategy: StrongLevelStrategy, signals: List<StrongLevelSignal>): String? {
+    val stats = StrongLevelTradeStats.of(signals)
     if (stats.closed == 0) return null
-    return "${stats.closed} trades · ${String.format(Locale.US, "%.0f", stats.winPercent)}% won · ${StrongLevelFormat.r(stats.netR)}"
+    return "${strategy.label} ${stats.closed} trades · ${String.format(Locale.US, "%.0f", stats.winPercent)}% won · ${StrongLevelFormat.r(stats.netR)}"
 }
 
 private fun oneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)

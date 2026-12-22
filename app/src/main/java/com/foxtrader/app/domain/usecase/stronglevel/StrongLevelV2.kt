@@ -1,0 +1,398 @@
+package com.foxtrader.app.domain.usecase.stronglevel
+
+import kotlin.math.abs
+
+/** Which rule set opened a trade. */
+enum class StrongLevelStrategy(val label: String) {
+    /** The original strategy. The only one that sends alerts. */
+    V1("V1"),
+
+    /** V1 entry, only with the H4 trend and without a divergence against the break. */
+    V2_TREND("V2"),
+
+    /** LiT: accepted break, sweep of the inducement (IDM) pullback, then entry with the break. */
+    V2_LIT("LiT"),
+}
+
+/** The steps that led to a LiT entry, for drawing. */
+data class StrongLevelLitMarks(
+    /** Close of the M15 candle that accepted the break (BOS). */
+    val breakTimeUtcMs: Long,
+    val idmTimeUtcMs: Long,
+    val idmPrice: Double,
+    /** M5 candle with the extreme of the IDM sweep. */
+    val sweepTimeUtcMs: Long,
+)
+
+/** A level that was poked through and closed back. A mark only: tested as an entry it loses money. */
+data class StrongLevelSweep(
+    val timeUtcMs: Long,
+    /** Close of the M15 candle that confirmed it. */
+    val confirmedUtcMs: Long,
+    val level: Double,
+    val extreme: Double,
+    /** Side of the failed break. */
+    val side: SignalSide,
+)
+
+/** V2 trades recorded so far, one history per strategy, and the sweeps in the analysed window. */
+data class StrongLevelV2Result(
+    val trend: StrongLevelScanHistory? = null,
+    val lit: StrongLevelScanHistory? = null,
+    val sweeps: List<StrongLevelSweep> = emptyList(),
+)
+
+/**
+ * V2 of the Strong Level strategy. It runs beside V1 on the level touches V1
+ * found, changes nothing in V1 and never sends alerts.
+ *
+ * Every decision at a time uses only candles closed by then. Recorded trades
+ * are kept as first shown; later runs only add missing outcomes and new trades.
+ */
+object StrongLevelV2 {
+    const val INFO: String =
+        "V2 is experimental and sends no alerts. Tested on XAUUSD M1 with \$0.30 cost per trade. " +
+            "V1: 2015–2021 38% winners, +0.10R average; 2023–2025 43%, +0.37R. " +
+            "V2 (H4 trend, no divergence against the break): 41%, +0.23R and 46%, +0.48R. " +
+            "LiT (break, IDM sweep, entry, 1.5R target): 52%, +0.17R and 55%, +0.34R, with far fewer trades. " +
+            "Several variants were compared on the same data, so live results will probably be lower."
+
+    private const val MINUTE_MS = 60_000L
+    private const val MAX_ENTRY_DELAY_MS = 60 * MINUTE_MS
+
+    private const val RSI_PERIOD = 14
+    private const val TREND_FAST = 20
+    private const val TREND_SLOW = 100
+    private const val SWING = 3
+    private const val DIVERGENCE_LOOKBACK = 60
+
+    private const val ACCEPT_BARS_M15 = 9
+    private const val ACCEPT_ATR = 0.2
+    private const val IDM_WINDOW_M5 = 144
+    private const val RECLAIM_WINDOW_M5 = 24
+    private const val FAILED_BREAK_ATR = 1.5
+    private const val LIT_STOP_ATR = 1.0
+    private const val LIT_TARGET_R = 1.5
+
+    /**
+     * @param candles closed candles of [barMinutes] minutes, oldest first.
+     * @param base V1 signals found on the same candles, including skipped ones.
+     * The trend rules need candles of at most M15 and the LiT rules at most M5;
+     * longer candles return [previous] with open trades followed up.
+     */
+    fun analyse(
+        barMinutes: Int,
+        candles: List<M1Candle>,
+        base: List<StrongLevelSignal>,
+        previous: StrongLevelV2Result = StrongLevelV2Result(),
+    ): StrongLevelV2Result {
+        if (candles.size < 2) return previous
+        val run = Run(barMinutes, candles, base.sortedBy { it.timeUtcMs })
+        return StrongLevelV2Result(
+            trend = record(previous.trend, run.trendFromUtcMs, candles, run.config) { run.trendTrades() },
+            lit = record(previous.lit, run.litFromUtcMs, candles, run.config) { run.litTrades() },
+            sweeps = if (barMinutes <= PoiTimeframe.M15.minutes) run.sweeps() else emptyList(),
+        )
+    }
+
+    /** Adds V2 to the view. The M1 study wins for the period it judged; the chart scan fills in the rest. */
+    fun attach(view: StrongLevelViewState, m1: StrongLevelV2Result?, scan: StrongLevelV2Result?): StrongLevelViewState {
+        if (!view.supportedSymbol) return view
+        fun combine(study: StrongLevelScanHistory?, chart: StrongLevelScanHistory?): List<StrongLevelSignal> {
+            val from = study?.coveredFromUtcMs ?: Long.MAX_VALUE
+            return chart?.signals.orEmpty().filter { it.timeUtcMs < from } + study?.signals.orEmpty()
+        }
+        val sweeps = m1?.sweeps.orEmpty()
+        val sweepsFrom = sweeps.firstOrNull()?.timeUtcMs ?: Long.MAX_VALUE
+        return view.copy(
+            v2Signals = (combine(m1?.trend, scan?.trend) + combine(m1?.lit, scan?.lit)).sortedBy { it.timeUtcMs },
+            sweeps = scan?.sweeps.orEmpty().filter { it.timeUtcMs < sweepsFrom } + sweeps,
+        )
+    }
+
+    private fun record(
+        previous: StrongLevelScanHistory?,
+        fromUtcMs: Long?,
+        candles: List<M1Candle>,
+        config: StrongLevelConfig,
+        find: () -> List<StrongLevelSignal>,
+    ): StrongLevelScanHistory? {
+        val kept = previous?.signals.orEmpty().map { StrongLevelChartScanner.closeIfHit(it, candles, config) }
+        // The newest candle is still pending, exactly like in the V1 engine.
+        val until = candles[candles.size - 2].timeUtcMs
+        if (fromUtcMs == null || fromUtcMs > until) return previous?.copy(signals = kept)
+        val added = find().filter { s ->
+            s.timeUtcMs in fromUtcMs..until &&
+                (previous == null || s.timeUtcMs > previous.coveredUntilUtcMs || s.timeUtcMs < previous.coveredFromUtcMs) &&
+                kept.none { k -> s.timeUtcMs >= k.timeUtcMs && s.timeUtcMs <= (k.exitTimeUtcMs ?: Long.MAX_VALUE) }
+        }
+        return StrongLevelScanHistory(
+            signals = (kept + added).sortedBy { it.timeUtcMs },
+            coveredFromUtcMs = minOf(fromUtcMs, previous?.coveredFromUtcMs ?: fromUtcMs),
+            coveredUntilUtcMs = maxOf(until, previous?.coveredUntilUtcMs ?: until),
+        )
+    }
+
+    /** Completed bars of one timeframe. */
+    private class Bars(candles: List<M1Candle>, minutes: Int, barMinutes: Int) {
+        private val durationMs = minutes * MINUTE_MS
+        val start: LongArray
+        val high: DoubleArray
+        val low: DoubleArray
+        val close: DoubleArray
+        val size: Int get() = start.size
+
+        init {
+            val s = ArrayList<Long>()
+            val h = ArrayList<Double>()
+            val l = ArrayList<Double>()
+            val c = ArrayList<Double>()
+            for (x in candles) {
+                val key = Math.floorDiv(x.timeUtcMs, durationMs) * durationMs
+                if (s.isEmpty() || s.last() != key) {
+                    s += key
+                    h += x.high
+                    l += x.low
+                    c += x.close
+                } else {
+                    val i = s.size - 1
+                    h[i] = maxOf(h[i], x.high)
+                    l[i] = minOf(l[i], x.low)
+                    c[i] = x.close
+                }
+            }
+            val lastEnd = candles.last().timeUtcMs + barMinutes * MINUTE_MS
+            val n = if (s.last() + durationMs > lastEnd) s.size - 1 else s.size
+            start = LongArray(n) { s[it] }
+            high = DoubleArray(n) { h[it] }
+            low = DoubleArray(n) { l[it] }
+            close = DoubleArray(n) { c[it] }
+        }
+
+        fun endMs(i: Int): Long = start[i] + durationMs
+
+        /** Newest bar closed at or before [timeMs], or -1. */
+        fun lastClosedAt(timeMs: Long): Int = lastStartAtOrBefore(timeMs - durationMs)
+
+        fun lastStartAtOrBefore(timeMs: Long): Int {
+            val i = start.binarySearch(timeMs)
+            return if (i >= 0) i else -i - 2
+        }
+    }
+
+    private class Run(
+        private val barMinutes: Int,
+        private val candles: List<M1Candle>,
+        base: List<StrongLevelSignal>,
+    ) {
+        val config = StrongLevelConfig.forBars(barMinutes)
+        private val firstMs = candles.first().timeUtcMs
+        private val touches = base.filter { it.timeUtcMs >= firstMs }
+        private val m15 by lazy { Bars(candles, 15, barMinutes) }
+        private val m5 by lazy { Bars(candles, 5, barMinutes) }
+        private val h4 by lazy { Bars(candles, 240, barMinutes) }
+        private val fast by lazy { ema(h4.close, TREND_FAST) }
+        private val slow by lazy { ema(h4.close, TREND_SLOW) }
+        private val rsi by lazy { rsi(m15.close) }
+
+        /** The slow average needs its full length before the trend counts. */
+        val trendFromUtcMs: Long?
+            get() = if (barMinutes <= 15 && h4.size >= TREND_SLOW) h4.endMs(TREND_SLOW - 1) else null
+        val litFromUtcMs: Long? get() = if (barMinutes <= 5) firstMs else null
+
+        fun trendTrades(): List<StrongLevelSignal> {
+            val found = touches.filter { s ->
+                val d = if (s.side == SignalSide.BUY) 1 else -1
+                // A touch V1 skipped for its own open trade is still a valid V2 entry.
+                (s.status == SignalStatus.OK || s.status == SignalStatus.CONCURRENT) &&
+                    trendAt(s.timeUtcMs) == d && !divergenceAgainst(s.timeUtcMs, d)
+            }.map { it.fresh(StrongLevelStrategy.V2_TREND) }
+            return oneAtATime(found, stopOnlyOnEntryCandle = true)
+        }
+
+        fun litTrades(): List<StrongLevelSignal> =
+            oneAtATime(touches.mapNotNull { litEntry(it) }.sortedBy { it.timeUtcMs }, stopOnlyOnEntryCandle = false)
+
+        fun sweeps(): List<StrongLevelSweep> = touches.mapNotNull { s ->
+            val (k, accepted) = firstDecision(s) ?: return@mapNotNull null
+            if (accepted) return@mapNotNull null
+            val buy = s.side == SignalSide.BUY
+            var e = m15.lastStartAtOrBefore(s.timeUtcMs)
+            for (i in e..k) if (if (buy) m15.high[i] > m15.high[e] else m15.low[i] < m15.low[e]) e = i
+            StrongLevelSweep(m15.start[e], m15.endMs(k), s.level, if (buy) m15.high[e] else m15.low[e], s.side)
+        }.distinctBy { it.timeUtcMs to it.level }.sortedBy { it.timeUtcMs }
+
+        /** +1 / -1 when both averages and the last H4 close agree, else 0. */
+        private fun trendAt(timeMs: Long): Int {
+            val k = h4.lastClosedAt(timeMs)
+            if (k < TREND_SLOW - 1) return 0
+            return when {
+                fast[k] > slow[k] && h4.close[k] > slow[k] -> 1
+                fast[k] < slow[k] && h4.close[k] < slow[k] -> -1
+                else -> 0
+            }
+        }
+
+        /** Price made a further M15 extreme than the last swing while RSI did not. */
+        private fun divergenceAgainst(timeMs: Long, d: Int): Boolean {
+            val k = m15.lastClosedAt(timeMs)
+            fun ext(i: Int) = if (d > 0) m15.high[i] else -m15.low[i]
+            for (j in k - SWING - 1 downTo maxOf(k - DIVERGENCE_LOOKBACK, SWING + 1) + 1) {
+                if ((j - SWING..j + SWING).any { ext(it) > ext(j) }) continue
+                var m = k - SWING
+                for (i in k - SWING..k) if (ext(i) > ext(m)) m = i
+                return ext(m) > ext(j) && d * (rsi[j] - rsi[m]) > 0
+            }
+            return false
+        }
+
+        /** First M15 close that rejects (false) or accepts (true) the break within its window. */
+        private fun firstDecision(s: StrongLevelSignal): Pair<Int, Boolean>? {
+            val d = if (s.side == SignalSide.BUY) 1 else -1
+            val k0 = m15.lastStartAtOrBefore(s.timeUtcMs)
+            if (k0 < 0 || s.timeUtcMs >= m15.endMs(k0)) return null
+            for (k in k0 until minOf(k0 + ACCEPT_BARS_M15, m15.size)) {
+                val beyond = d * (m15.close[k] - s.level)
+                if (beyond < 0.0) return k to false
+                if (beyond >= ACCEPT_ATR * s.atr) return k to true
+            }
+            return null
+        }
+
+        /**
+         * After an accepted break: the first M5 pullback swing is the inducement.
+         * Once it is swept, enter on the M5 close that takes it back and passes
+         * the previous candle's extreme.
+         */
+        private fun litEntry(s: StrongLevelSignal): StrongLevelSignal? {
+            val (k, accepted) = firstDecision(s) ?: return null
+            if (!accepted) return null
+            val d = if (s.side == SignalSide.BUY) 1 else -1
+            // Mirrored for sells, so "low" is always the side the stop is on.
+            fun low(i: Int) = if (d > 0) m5.low[i] else -m5.high[i]
+            fun high(i: Int) = if (d > 0) m5.high[i] else -m5.low[i]
+            val breakMs = m15.endMs(k)
+            val a = m5.lastClosedAt(breakMs)
+            if (a < 0) return null
+            var idm = -1
+            var sweep = -1
+            var sweepStart = -1
+            for (b in a + 2 until minOf(a + IDM_WINDOW_M5, m5.size)) {
+                val close = d * m5.close[b]
+                if (close < d * s.level - FAILED_BREAK_ATR * s.atr) return null
+                if (idm < 0) {
+                    val j = b - 2
+                    if (j >= maxOf(a, 2) && (j - 2..j + 2).all { low(it) >= low(j) } && low(j) < low(j - 1)) idm = j
+                    continue
+                }
+                if (sweep < 0) {
+                    if (low(b) >= low(idm)) continue
+                    sweep = b
+                    sweepStart = b
+                } else if (low(b) < low(sweep)) {
+                    sweep = b
+                }
+                if (close > low(idm) && close > high(b - 1)) return litSignal(s, d, breakMs, idm, sweep, b)
+                if (b - sweepStart > RECLAIM_WINDOW_M5) return null
+            }
+            return null
+        }
+
+        private fun litSignal(s: StrongLevelSignal, d: Int, breakMs: Long, idm: Int, sweep: Int, trigger: Int): StrongLevelSignal? {
+            val decidedMs = m5.endMs(trigger)
+            val entryCandle = candles.getOrNull(indexAtOrAfter(decidedMs)) ?: return null
+            val time = entryCandle.timeUtcMs
+            if (time - decidedMs > MAX_ENTRY_DELAY_MS || config.isBlackout(minuteOfDayUtc(time))) return null
+            val entry = entryCandle.open
+            val sl = (if (d > 0) m5.low[sweep] else m5.high[sweep]) - d * LIT_STOP_ATR * s.atr
+            val risk = d * (entry - sl)
+            if (risk <= 0.0) return null
+            return s.fresh(StrongLevelStrategy.V2_LIT).copy(
+                timeUtcMs = time,
+                entry = entry,
+                sl = sl,
+                tp = entry + d * LIT_TARGET_R * risk,
+                lit = StrongLevelLitMarks(
+                    breakTimeUtcMs = breakMs,
+                    idmTimeUtcMs = m5.start[idm],
+                    idmPrice = if (d > 0) m5.low[idm] else m5.high[idm],
+                    sweepTimeUtcMs = m5.start[sweep],
+                ),
+            )
+        }
+
+        /** Follows each trade to its exit and drops entries made while the previous one is open. */
+        private fun oneAtATime(found: List<StrongLevelSignal>, stopOnlyOnEntryCandle: Boolean): List<StrongLevelSignal> {
+            val out = ArrayList<StrongLevelSignal>()
+            var freeAfter = Long.MIN_VALUE
+            for (s in found) {
+                if (s.timeUtcMs <= freeAfter) continue
+                val done = follow(s, stopOnlyOnEntryCandle)
+                out += done
+                freeAfter = done.exitTimeUtcMs ?: Long.MAX_VALUE
+            }
+            return out
+        }
+
+        private fun follow(s: StrongLevelSignal, stopOnlyOnEntryCandle: Boolean): StrongLevelSignal {
+            val first = indexAtOrAfter(s.timeUtcMs)
+            val d = if (s.side == SignalSide.BUY) 1.0 else -1.0
+            for (i in first until candles.size) {
+                val exit = StrongLevelEngine.exitOnCandle(
+                    side = s.side,
+                    signalTimeUtcMs = s.timeUtcMs,
+                    sl = s.sl,
+                    tp = s.tp,
+                    candle = candles[i],
+                    afterEntryCandle = i > first || !stopOnlyOnEntryCandle,
+                    maxHoldMinutes = config.maxHoldMinutes,
+                ) ?: continue
+                return s.copy(
+                    exitTimeUtcMs = candles[i].timeUtcMs,
+                    exitPrice = exit.price,
+                    exitReason = exit.reason,
+                    rGross = d * (exit.price - s.entry) / abs(s.entry - s.sl),
+                )
+            }
+            return s
+        }
+
+        private fun indexAtOrAfter(timeMs: Long): Int {
+            val i = candles.binarySearchBy(timeMs) { it.timeUtcMs }
+            return if (i >= 0) i else -i - 1
+        }
+
+        private fun StrongLevelSignal.fresh(by: StrongLevelStrategy) = copy(
+            status = SignalStatus.OK,
+            taken = true,
+            exitTimeUtcMs = null,
+            exitPrice = null,
+            exitReason = null,
+            rGross = null,
+            late = false,
+            barMinutes = this@Run.barMinutes,
+            strategy = by,
+        )
+    }
+
+    private fun ema(values: DoubleArray, period: Int): DoubleArray {
+        val a = 2.0 / (period + 1)
+        val out = DoubleArray(values.size)
+        for (i in values.indices) out[i] = if (i == 0) values[0] else out[i - 1] + a * (values[i] - out[i - 1])
+        return out
+    }
+
+    /** Wilder RSI. */
+    private fun rsi(close: DoubleArray): DoubleArray {
+        val out = DoubleArray(close.size)
+        var up = 0.0
+        var down = 0.0
+        for (i in close.indices) {
+            val change = if (i == 0) 0.0 else close[i] - close[i - 1]
+            up += (maxOf(change, 0.0) - up) / RSI_PERIOD
+            down += (maxOf(-change, 0.0) - down) / RSI_PERIOD
+            out[i] = 100.0 - 100.0 / (1.0 + up / maxOf(down, 1e-9))
+        }
+        return out
+    }
+}

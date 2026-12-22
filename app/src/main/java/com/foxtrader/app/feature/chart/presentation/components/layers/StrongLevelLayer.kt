@@ -20,8 +20,10 @@ import com.foxtrader.app.domain.usecase.stronglevel.PoiType
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelLitMarks
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelStrategy
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import com.foxtrader.app.feature.chart.presentation.chartOverlayLabelBaseline
 import com.foxtrader.app.feature.chart.presentation.components.ChartViewport
@@ -33,6 +35,7 @@ private val SlBuyColor = Color(0xFF3FBF8F)
 private val SlSellColor = Color(0xFFE0655A)
 private val SlSkippedColor = Color(0xFF8A8F98)
 private val SlTimeColor = Color(0xFFB0B6C0)
+private val SlIdmColor = Color(0xFFC792EA)
 private val SlTagBackground = Color(0xD9101317)
 private const val SL_LABEL_DP = 8.5f
 private const val MAX_EDGE_TAGS = 3
@@ -205,11 +208,20 @@ internal fun DrawScope.drawStrongLevelOverlay(
     }
 
     // ---- Signals: arrows, entry/SL/TP lines, outcome, skipped grey dots ----
-    if (settings.overlaySignals) {
-        state.openSignal?.takeIf { it.exitReason == null && it.timeUtcMs < horizon }?.let { open ->
+    val v2 = if (settings.overlayV2) state.v2Signals else emptyList()
+    val v1 = if (settings.overlaySignals) state.signals else emptyList()
+    if (settings.overlayV2) drawSweeps(state, horizon, viewport, cw, ch, scale, ::indexAtOrBefore, labels)
+    if (v1.isNotEmpty() || v2.isNotEmpty()) {
+        // A V1 trade that V2 also takes is the same trade: draw it once, labelled V2.
+        val shared = v2.filter { it.strategy == StrongLevelStrategy.V2_TREND }.mapTo(HashSet()) { it.timeUtcMs to it.side }
+        val drawn = v1.filter { (it.timeUtcMs to it.side) !in shared } + v2
+        val v1Open = state.openSignal?.takeIf { it.exitReason == null }?.dedupeKey
+        for (open in drawn) {
+            val isOpen = if (open.strategy == StrongLevelStrategy.V1) open.dedupeKey == v1Open else open.isOpen
+            if (!isOpen || open.timeUtcMs >= horizon) continue
             addOpenTradeTags(open, livePrice, ::px, ::offScreen, ::inView, viewport, ch, tagRight, scale, labels)
         }
-        for (s in state.signals) {
+        for (s in drawn) {
             if (s.timeUtcMs >= horizon) continue
             val idx = indexAtOrBefore(s.timeUtcMs)
             if (idx < 0) continue
@@ -260,11 +272,12 @@ internal fun DrawScope.drawStrongLevelOverlay(
                 drawLine(color.copy(alpha = 0.8f), Offset(xStart, yEntry), Offset(xEnd, yEntry), strokeWidth = 1.2f * scale)
                 // The broken level, from its pivot to the touch that opened the trade.
                 val xPivot = xAtOrClamp(s.pivotTimeUtcMs)
-                if (xStart - xPivot > 2f) {
+                if (s.lit == null && xStart - xPivot > 2f) {
                     val levelColor = if (s.source == LevelSource.D1) SlD1Color else SlH4Color
                     drawLine(levelColor.copy(alpha = 0.45f), Offset(xPivot, yEntry), Offset(xStart, yEntry), strokeWidth = 1f * scale)
                 }
             }
+            s.lit?.let { drawLitSteps(s, it, viewport, cw, ch, scale, ::indexAtOrBefore, labels) }
             if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
             if (!entryInView) continue
 
@@ -283,7 +296,7 @@ internal fun DrawScope.drawStrongLevelOverlay(
             // Hollow arrow: found on chart candles, not confirmed on M1.
             if (s.barMinutes > 1) drawPath(path, color, style = Stroke(width = 1.5f * scale)) else drawPath(path, color)
             labels += OverlayLabel(
-                text = s.side.label + if (s.late) " LATE" else "",
+                text = s.side.label + strategySuffix(s) + if (s.late) " LATE" else "",
                 x = x,
                 baseline = if (s.side == SignalSide.BUY) {
                     yEntry + a + labelPaint.textSize + 1f * scale
@@ -300,6 +313,78 @@ internal fun DrawScope.drawStrongLevelOverlay(
     drawEdgeTags(above, top = true, cw = cw, ch = ch, scale = scale, paint = labelPaint, labels = labels)
     drawEdgeTags(below, top = false, cw = cw, ch = ch, scale = scale, paint = labelPaint, labels = labels)
     drawLabels(labels, cw, ch, scale, labelPaint)
+}
+
+private fun strategySuffix(s: StrongLevelSignal): String =
+    if (s.strategy == StrongLevelStrategy.V1) "" else " ${s.strategy.label}"
+
+/** BOS on the broken level and the swept IDM low or high that led to a LiT entry. */
+private fun DrawScope.drawLitSteps(
+    s: StrongLevelSignal,
+    lit: StrongLevelLitMarks,
+    viewport: ChartViewport,
+    cw: Float,
+    ch: Float,
+    scale: Float,
+    indexAtOrBefore: (Long) -> Int,
+    labels: MutableList<OverlayLabel>,
+) {
+    val buy = s.side == SignalSide.BUY
+
+    fun step(fromMs: Long, toMs: Long, price: Double, text: String, color: Color, labelAtEnd: Boolean) {
+        val from = indexAtOrBefore(fromMs)
+        val to = indexAtOrBefore(toMs)
+        if (to < 0) return
+        val x0 = (if (from < 0) 0f else viewport.xForIndex(from.toFloat(), cw)).coerceAtLeast(0f)
+        val x1 = viewport.xForIndex(to.toFloat(), cw).coerceAtMost(cw)
+        val y = viewport.yForPrice(price, ch)
+        if (!x0.isFinite() || !x1.isFinite() || !y.isFinite() || y !in 0f..ch || x1 < 0f || x0 > cw || x1 < x0) return
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4f * scale, 3f * scale))
+        drawLine(color.copy(alpha = 0.7f), Offset(x0, y), Offset(x1, y), strokeWidth = 1f * scale, pathEffect = dash)
+        labels += OverlayLabel(
+            text = text,
+            x = if (labelAtEnd) x1 else x0,
+            // On the break's side of the line; the entry arrow's label is on the other.
+            baseline = if (buy) y - 3f * scale else y + 10f * scale,
+            color = color,
+            priority = PRIORITY_SIGNAL,
+            alignRight = labelAtEnd,
+        )
+    }
+    step(s.pivotTimeUtcMs, lit.breakTimeUtcMs, s.level, "BOS", if (s.source == LevelSource.D1) SlD1Color else SlH4Color, labelAtEnd = true)
+    step(lit.idmTimeUtcMs, lit.sweepTimeUtcMs, lit.idmPrice, "IDM", SlIdmColor, labelAtEnd = false)
+}
+
+/** Levels that were poked through and closed back. Marks only, never an entry. */
+private fun DrawScope.drawSweeps(
+    state: StrongLevelViewState,
+    horizon: Long,
+    viewport: ChartViewport,
+    cw: Float,
+    ch: Float,
+    scale: Float,
+    indexAtOrBefore: (Long) -> Int,
+    labels: MutableList<OverlayLabel>,
+) {
+    for (sweep in state.sweeps) {
+        if (sweep.confirmedUtcMs > horizon) continue
+        val idx = indexAtOrBefore(sweep.timeUtcMs)
+        if (idx < 0) continue
+        val x = viewport.xForIndex(idx.toFloat(), cw)
+        val y = viewport.yForPrice(sweep.extreme, ch)
+        if (!x.isFinite() || !y.isFinite() || x !in 0f..cw || y !in 0f..ch) continue
+        val r = 3f * scale
+        drawLine(SlIdmColor, Offset(x - r, y - r), Offset(x + r, y + r), strokeWidth = 1.2f * scale)
+        drawLine(SlIdmColor, Offset(x - r, y + r), Offset(x + r, y - r), strokeWidth = 1.2f * scale)
+        labels += OverlayLabel(
+            text = "SWEEP",
+            x = x,
+            baseline = if (sweep.side == SignalSide.BUY) y - 5f * scale else y + 13f * scale,
+            color = SlIdmColor,
+            priority = PRIORITY_SKIPPED,
+            centered = true,
+        )
+    }
 }
 
 /** Length of one chart bar: the smallest gap between the newest candles (weekend gaps are longer). */
@@ -328,7 +413,7 @@ private fun addOpenTradeTags(
 ) {
     val color = if (s.side == SignalSide.BUY) SlBuyColor else SlSellColor
     val liveR = StrongLevelController.liveResultR(s, livePrice.takeIf { it.isFinite() })
-    val entryText = "${s.side.label} ${px(s.entry)}" + (liveR?.let { " " + StrongLevelFormat.r(it) } ?: "")
+    val entryText = "${s.side.label}${strategySuffix(s)} ${px(s.entry)}" + (liveR?.let { " " + StrongLevelFormat.r(it) } ?: "")
     val rows = listOf(
         Triple(entryText, s.entry, color),
         Triple("SL ${px(s.sl)}", s.sl, SlSellColor),

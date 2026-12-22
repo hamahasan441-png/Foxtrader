@@ -9,13 +9,16 @@ import com.foxtrader.app.domain.usecase.stronglevel.LevelSource
 import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelLitMarks
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelScanHistory
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignalHistory
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignalStore
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSnapshotStore
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelStrategy
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelV2Result
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -203,22 +206,47 @@ class StrongLevelStorage
             File(dir, "scan_${symbol.uppercase()}_${timeframe.name}_${providerTag()}.txt")
 
         /** Trades recorded by earlier chart scans on [timeframe], or null when there are none. */
-        fun loadScan(symbol: String, timeframe: Timeframe): StrongLevelScanHistory? {
-            val file = scanFile(symbol, timeframe)
+        fun loadScan(symbol: String, timeframe: Timeframe): StrongLevelScanHistory? =
+            readRecords(scanFile(symbol, timeframe), timeframe.minutes)
+
+        fun saveScan(symbol: String, timeframe: Timeframe, history: StrongLevelScanHistory) =
+            writeRecords(scanFile(symbol, timeframe), history)
+
+        private fun v2File(symbol: String, source: String, strategy: StrongLevelStrategy): File =
+            File(dir, "${strategy.name.lowercase(Locale.ROOT)}_${symbol.uppercase()}_${source}_${providerTag()}.txt")
+
+        /** V2 trades found on the chart scan of [timeframe], or by the M1 study when it is null. */
+        fun loadV2(symbol: String, timeframe: Timeframe?): StrongLevelV2Result {
+            val source = timeframe?.name ?: V2_STUDY
+            val minutes = timeframe?.minutes ?: 1
+            return StrongLevelV2Result(
+                trend = readRecords(v2File(symbol, source, StrongLevelStrategy.V2_TREND), minutes),
+                lit = readRecords(v2File(symbol, source, StrongLevelStrategy.V2_LIT), minutes),
+            )
+        }
+
+        fun saveV2(symbol: String, timeframe: Timeframe?, previous: StrongLevelV2Result, next: StrongLevelV2Result) {
+            val source = timeframe?.name ?: V2_STUDY
+            next.trend?.takeIf { it != previous.trend }
+                ?.let { writeRecords(v2File(symbol, source, StrongLevelStrategy.V2_TREND), it) }
+            next.lit?.takeIf { it != previous.lit }
+                ?.let { writeRecords(v2File(symbol, source, StrongLevelStrategy.V2_LIT), it) }
+        }
+
+        private fun readRecords(file: File, barMinutes: Int): StrongLevelScanHistory? {
             if (!file.isFile) return null
             return runCatching {
                 val lines = file.readLines()
                 val (from, until) = lines.first().split("|").map { it.toLong() }
                 StrongLevelScanHistory(
-                    signals = lines.drop(1).mapNotNull { decode(it)?.copy(barMinutes = timeframe.minutes) },
+                    signals = lines.drop(1).mapNotNull { decode(it)?.copy(barMinutes = barMinutes) },
                     coveredFromUtcMs = from,
                     coveredUntilUtcMs = until,
                 )
             }.getOrNull()
         }
 
-        fun saveScan(symbol: String, timeframe: Timeframe, history: StrongLevelScanHistory) {
-            val file = scanFile(symbol, timeframe)
+        private fun writeRecords(file: File, history: StrongLevelScanHistory) {
             val tmp = File(dir, "${file.name}.tmp")
             runCatching {
                 val header = "${history.coveredFromUtcMs}|${history.coveredUntilUtcMs}"
@@ -236,7 +264,20 @@ class StrongLevelStorage
             s.status.name, s.entry.toString(), s.sl.toString(), s.tp.toString(), s.taken.toString(),
             s.exitTimeUtcMs?.toString() ?: "", s.exitPrice?.toString() ?: "", s.exitReason?.name ?: "",
             s.rGross?.toString() ?: "", s.late.toString(),
-        ).joinToString("|")
+        ).plus(encodeV2(s)).joinToString("|")
+
+        /** V1 lines keep their original 18 columns. */
+        private fun encodeV2(s: StrongLevelSignal): List<String> {
+            if (s.strategy == StrongLevelStrategy.V1) return emptyList()
+            val lit = s.lit ?: return listOf(s.strategy.name)
+            return listOf(
+                s.strategy.name, lit.breakTimeUtcMs.toString(), lit.idmTimeUtcMs.toString(),
+                lit.idmPrice.toString(), lit.sweepTimeUtcMs.toString(),
+            )
+        }
+
+        private fun decodeLit(p: List<String>): StrongLevelLitMarks? =
+            if (p.size < 23) null else StrongLevelLitMarks(p[19].toLong(), p[20].toLong(), p[21].toDouble(), p[22].toLong())
 
         private fun decode(line: String): StrongLevelSignal? {
             val p = line.split("|")
@@ -261,6 +302,8 @@ class StrongLevelStorage
                     exitReason = p[15].takeIf { it.isNotEmpty() }?.let { ExitReason.valueOf(it) },
                     rGross = p[16].toDoubleOrNull(),
                     late = p[17].toBoolean(),
+                    strategy = p.getOrNull(18)?.let { StrongLevelStrategy.valueOf(it) } ?: StrongLevelStrategy.V1,
+                    lit = decodeLit(p),
                 )
             }.getOrNull()
         }
@@ -268,6 +311,7 @@ class StrongLevelStorage
         private companion object {
             const val HISTORY_MAGIC = 0x534C4831 // "SLH1"
             const val HISTORY_VERSION = 1
+            const val V2_STUDY = "study"
             const val MAX_HISTORY_ROWS = 200_000
         }
     }
@@ -296,6 +340,7 @@ class StrongLevelSettingsStore
                 .putBoolean(KEY_OVERLAY_LEVELS, next.overlayLevels)
                 .putBoolean(KEY_OVERLAY_POIS, next.overlayPois)
                 .putBoolean(KEY_OVERLAY_SIGNALS, next.overlaySignals)
+                .putBoolean(KEY_OVERLAY_V2, next.overlayV2)
                 .apply()
         }
 
@@ -315,6 +360,7 @@ class StrongLevelSettingsStore
                 overlayLevels = prefs.getBoolean(KEY_OVERLAY_LEVELS, true),
                 overlayPois = prefs.getBoolean(KEY_OVERLAY_POIS, true),
                 overlaySignals = prefs.getBoolean(KEY_OVERLAY_SIGNALS, true),
+                overlayV2 = prefs.getBoolean(KEY_OVERLAY_V2, true),
             )
         }
 
@@ -327,5 +373,6 @@ class StrongLevelSettingsStore
             const val KEY_OVERLAY_LEVELS = "overlay_levels"
             const val KEY_OVERLAY_POIS = "overlay_pois"
             const val KEY_OVERLAY_SIGNALS = "overlay_signals"
+            const val KEY_OVERLAY_V2 = "overlay_v2"
         }
     }
