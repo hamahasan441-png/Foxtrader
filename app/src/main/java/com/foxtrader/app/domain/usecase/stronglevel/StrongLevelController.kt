@@ -15,7 +15,24 @@ data class StrongLevelSettings(
     val overlaySignals: Boolean = true,
     /** Draw V2 and LiT trades and sweep marks. Display only: alerts always come from V1. */
     val overlayV2: Boolean = true,
-)
+    /** Draw Scalp trades. Display only, like V2. */
+    val overlayScalp: Boolean = true,
+    /** Draw M1 trades. Display only, like V2. */
+    val overlayM1: Boolean = true,
+) {
+    /** The V2, LiT, Scalp and M1 trades that the switches leave visible. */
+    fun visibleV2(state: StrongLevelViewState): List<StrongLevelSignal> = state.v2Signals.filter {
+        when (it.strategy) {
+            StrongLevelStrategy.V2_SCALP -> overlayScalp
+            StrongLevelStrategy.V2_M1 -> overlayM1
+            else -> overlayV2
+        }
+    }
+
+    /** Every trade the switches leave visible, V1 included. */
+    fun visibleTrades(state: StrongLevelViewState): List<StrongLevelSignal> =
+        (if (overlaySignals) state.signals.filter { it.status == SignalStatus.OK && it.taken } else emptyList()) + visibleV2(state)
+}
 
 /** Persistence boundary for engine snapshots (Room/DataStore/file in the app, in-memory in tests). */
 interface StrongLevelSnapshotStore {
@@ -97,9 +114,10 @@ data class StrongLevelViewState(
     val scanCandles: Int = 0,
     /** Length of the scanned candles in minutes. */
     val scanBarMinutes: Int = 0,
-    /** V2 and LiT trades. Kept apart from [signals], which are V1 and drive the alerts. */
+    /** V2, LiT, Scalp and M1 trades. Kept apart from [signals], which are V1 and drive the alerts. */
     val v2Signals: List<StrongLevelSignal> = emptyList(),
     val sweeps: List<StrongLevelSweep> = emptyList(),
+    val trends: List<StrongLevelTrend> = emptyList(),
 ) {
     /** The M1 study is not ready, so levels, zones and signals come from the chart scan. */
     val usingChartScan: Boolean get() = insufficientData && scanCandles > 0

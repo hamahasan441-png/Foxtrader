@@ -48,6 +48,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelStrategy
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelTradeStats
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelTrend
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelV2
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import com.foxtrader.app.domain.usecase.stronglevel.SymbolContractSpec
@@ -139,8 +140,12 @@ fun StrongLevelChartPanel(
                         .padding(start = 10.dp, end = 2.dp),
                 )
             }
-            if (!expanded && state != null) tradeStatsText(state, settings).forEach { Line(it, colors.textSecondary) }
+            if (!expanded && state != null) {
+                TrendLine(state.trends)
+                StrategyScores(settings.visibleTrades(state))
+            }
             if (expanded) {
+                state?.let { TrendLine(it.trends) }
                 Summary(def, symbol, state, settings, livePrice, onUpdateSettings, onToggleSymbol)
                 Column(
                     modifier = Modifier
@@ -149,7 +154,7 @@ fun StrongLevelChartPanel(
                         .padding(top = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (def != null && state != null) Details(symbol, state, livePrice)
+                    if (def != null && state != null) Details(symbol, state, settings, livePrice)
                     InfoText(state)
                     SettingsSection(settings, onUpdateSettings, onToggleSymbol)
                 }
@@ -259,15 +264,9 @@ private fun SignalLine(symbol: String, state: StrongLevelViewState, livePrice: D
 }
 
 @Composable
-private fun Details(symbol: String, state: StrongLevelViewState, livePrice: Double?) {
+private fun Details(symbol: String, state: StrongLevelViewState, settings: StrongLevelSettings, livePrice: Double?) {
+    TradeResults(symbol, settings.visibleTrades(state))
     SignalCard(symbol, state, livePrice)
-    val stats = tradeStatsText(state, StrongLevelSettings())
-    if (stats.isNotEmpty()) {
-        Section("Trades on the chart") {
-            stats.forEach { Line(it, FoxTheme.colors.textSecondary) }
-            Line("Gross result, before spread and costs. Hollow arrows were found on chart candles, not on M1.", FoxTheme.colors.textMuted)
-        }
-    }
     SkippedSignals(state.signals)
     StatusRows(symbol, state)
     LotSizeHelper(symbol = symbol, lastSignal = state.signals.lastOrNull { it.status == SignalStatus.OK })
@@ -404,7 +403,7 @@ private fun InfoText(state: StrongLevelViewState?) {
         )
         Text(StrongLevelV2.INFO, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         if (state?.weakerEvidence == true) {
-            Line("EURUSD is offered with weaker evidence than XAUUSD. V2 was not tested on EURUSD.", colors.bearishText)
+            Line("EURUSD is offered with weaker evidence than XAUUSD. V2, LiT, Scalp and M1 were not tested on EURUSD.", colors.bearishText)
         }
     }
 }
@@ -435,6 +434,8 @@ private fun SettingsSection(
         SettingSwitch("Show levels", settings.overlayLevels) { onUpdate { s -> s.copy(overlayLevels = it) } }
         SettingSwitch("Show fresh POI zones", settings.overlayPois) { onUpdate { s -> s.copy(overlayPois = it) } }
         SettingSwitch("Show V2 and LiT trades (no alerts)", settings.overlayV2) { onUpdate { s -> s.copy(overlayV2 = it) } }
+        SettingSwitch("Show Scalp trades (no alerts)", settings.overlayScalp) { onUpdate { s -> s.copy(overlayScalp = it) } }
+        SettingSwitch("Show M1 trades (no alerts)", settings.overlayM1) { onUpdate { s -> s.copy(overlayM1 = it) } }
         SettingSwitch("Show V1 signals", settings.overlaySignals) { onUpdate { s -> s.copy(overlaySignals = it) } }
         Line("Strategy parameters (read-only)", colors.textSecondary)
         Text(
@@ -502,17 +503,83 @@ private fun scanText(state: StrongLevelViewState): String {
     return "${state.scanCandles} $tf candles"
 }
 
-/** "V2 42 trades · 45% won · +12.30R" for each strategy shown that has a closed trade. */
-private fun tradeStatsText(state: StrongLevelViewState, settings: StrongLevelSettings): List<String> {
-    val all = (if (settings.overlaySignals) state.signals else emptyList()) +
-        if (settings.overlayV2) state.v2Signals else emptyList()
-    return StrongLevelStrategy.entries.mapNotNull { s -> statsLine(s, all.filter { it.strategy == s }) }
+/** "M15 ▲ · H1 ▲ · H4 ▼": the trend each strategy filters on. */
+@Composable
+private fun TrendLine(trends: List<StrongLevelTrend>) {
+    if (trends.isEmpty()) return
+    val colors = FoxTheme.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        trends.forEach { t ->
+            val (arrow, color) = when {
+                t.direction > 0 -> "▲" to colors.bullishText
+                t.direction < 0 -> "▼" to colors.bearishText
+                else -> "–" to colors.textMuted
+            }
+            Line("${t.timeframe.name} $arrow", color)
+        }
+    }
 }
 
-private fun statsLine(strategy: StrongLevelStrategy, signals: List<StrongLevelSignal>): String? {
-    val stats = StrongLevelTradeStats.of(signals)
-    if (stats.closed == 0) return null
-    return "${strategy.label} ${stats.closed} trades · ${String.format(Locale.US, "%.0f", stats.winPercent)}% won · ${StrongLevelFormat.r(stats.netR)}"
+/** Won, lost, win rate and total R of each strategy that has a closed trade. */
+@Composable
+private fun StrategyScores(trades: List<StrongLevelSignal>) {
+    val colors = FoxTheme.colors
+    StrongLevelStrategy.entries.forEach { strategy ->
+        val stats = StrongLevelTradeStats.of(trades.filter { it.strategy == strategy })
+        if (stats.closed == 0) return@forEach
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                strategy.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.width(36.dp),
+            )
+            Line("✓ ${stats.wins}", colors.bullishText)
+            Line("✗ ${stats.closed - stats.wins}", colors.bearishText)
+            Line(String.format(Locale.US, "%.0f%% · ", stats.winPercent) + StrongLevelFormat.r(stats.netR), colors.textSecondary)
+        }
+    }
 }
+
+private enum class ResultFilter(val label: String) { ALL("All"), WON("Won"), LOST("Lost") }
+
+/** The score of each strategy and the newest closed trades, won and lost. */
+@Composable
+private fun TradeResults(symbol: String, trades: List<StrongLevelSignal>) {
+    val colors = FoxTheme.colors
+    var filter by rememberSaveable { mutableStateOf(ResultFilter.ALL) }
+    val closed = trades.filter { it.rGross != null }.sortedByDescending { it.timeUtcMs }
+    if (closed.isEmpty()) return
+    val shown = closed.filter {
+        when (filter) {
+            ResultFilter.ALL -> true
+            ResultFilter.WON -> it.isWin
+            ResultFilter.LOST -> !it.isWin
+        }
+    }
+    Section("Trade results") {
+        StrategyScores(trades)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ResultFilter.entries.forEach { f ->
+                FilterChip(
+                    selected = f == filter,
+                    onClick = { filter = f },
+                    label = { Text(f.label, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+        shown.take(MAX_RESULT_ROWS).forEach { t ->
+            Line(
+                "${if (t.isWin) "✓" else "✗"} ${StrongLevelFormat.time(t.timeUtcMs)} ${t.strategy.label} ${t.side.label} " +
+                    "${StrongLevelFormat.price(symbol, t.entry)} ${StrongLevelFormat.r(t.rGross ?: 0.0)}",
+                if (t.isWin) colors.bullishText else colors.bearishText,
+            )
+        }
+        if (shown.size > MAX_RESULT_ROWS) Line("Newest $MAX_RESULT_ROWS of ${shown.size}", colors.textMuted)
+        Line("Gross result, before spread and costs. Hollow arrows were found on chart candles, not on M1.", colors.textMuted)
+    }
+}
+
+private const val MAX_RESULT_ROWS = 30
 
 private fun oneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)
