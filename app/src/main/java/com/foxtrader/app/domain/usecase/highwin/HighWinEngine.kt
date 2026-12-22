@@ -172,6 +172,41 @@ object HighWinEngine {
         return HighWinDip(history, HighWinTrend("D1", if (days[last].close > study.slow[last]) 1 else -1), study.rsi[last])
     }
 
+    /** Which days were a dip, for other strategies that use it as a filter. Null with too few daily [candles]. */
+    fun dipDays(candles: List<Candle>): DipDays? {
+        val days = mergeWeekends(clean(candles)).takeLast(MAX_DAYS)
+        if (days.size <= DIP_WARMUP) return null
+        val study = DipStudy(days)
+        return DipDays(
+            closeTimes = LongArray(days.size - DIP_WARMUP) { days[it + DIP_WARMUP].timestamp + DAY_MS },
+            upTrend = BooleanArray(days.size - DIP_WARMUP) { days[it + DIP_WARMUP].close > study.slow[it + DIP_WARMUP] },
+            rsi = DoubleArray(days.size - DIP_WARMUP) { study.rsi[it + DIP_WARMUP] },
+        )
+    }
+
+    /** Trend and RSI(2) of closed days, looked up by time without using later days. */
+    class DipDays internal constructor(
+        private val closeTimes: LongArray,
+        private val upTrend: BooleanArray,
+        private val rsi: DoubleArray,
+    ) {
+        val firstUtcMs: Long get() = closeTimes.first()
+        val newestUpTrend: Boolean get() = upTrend.last()
+        val newestRsi: Double get() = rsi.last()
+
+        /** Whether the last day closed before [utcMs] was a dip in an up trend. */
+        fun isDip(utcMs: Long): Boolean {
+            val at = closeTimes.binarySearch(utcMs)
+            val i = if (at >= 0) at else -at - 2
+            return i >= 0 && utcMs - closeTimes[i] < MAX_DAY_AGE_MS && upTrend[i] && rsi[i] < DIP_RSI
+        }
+
+        private companion object {
+            /** A long weekend. An older day says nothing about today. */
+            const val MAX_DAY_AGE_MS = 5 * DAY_MS
+        }
+    }
+
     private fun closeTime(day: Candle): Long = day.timestamp + DAY_MS - MINUTE_MS
 
     private class DipStudy(private val days: List<Candle>) {

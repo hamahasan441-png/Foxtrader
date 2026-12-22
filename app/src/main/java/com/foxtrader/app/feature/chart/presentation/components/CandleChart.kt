@@ -77,6 +77,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawPriceS
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawStructureLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSupportResistanceZones
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSuperTrend
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawSweepHunterOverlay
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawTimeAxis
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSmtDivergences
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSignalMarkers
@@ -172,6 +173,8 @@ fun CandleChart(
     strongLevelState: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState? = null,
     strongLevelSettings: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings? = null,
     highWinTrades: List<com.foxtrader.app.domain.usecase.highwin.HighWinTrade> = emptyList(),
+    sweepAnalysis: com.foxtrader.app.domain.usecase.sweephunter.SweepAnalysis? = null,
+    sweepModes: Set<com.foxtrader.app.domain.usecase.sweephunter.SweepMode> = emptySet(),
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -777,6 +780,11 @@ fun CandleChart(
         if (indicators.highWin && highWinTrades.isNotEmpty() && quality.structureAnnotations) {
             clipRect(right = cw, bottom = ch) {
                 drawHighWinOverlay(highWinTrades, candles, viewport, cw, ch, amdLabelPaint)
+            }
+        }
+        if (indicators.sweepHunter && sweepAnalysis != null && quality.structureAnnotations) {
+            clipRect(right = cw, bottom = ch) {
+                drawSweepHunterOverlay(sweepAnalysis, sweepModes, candles, viewport, cw, ch, amdLabelPaint)
             }
         }
 

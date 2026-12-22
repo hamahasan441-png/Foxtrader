@@ -129,7 +129,11 @@ data class HighWinStats(
 
     companion object {
         /** @param cost round-trip cost in price. */
-        fun of(trades: List<HighWinTrade>, cost: Double = 0.0): HighWinStats {
+        fun of(trades: List<HighWinTrade>, cost: Double = 0.0): HighWinStats =
+            ofResults(trades.sortedBy { it.exitTimeUtcMs }.mapNotNull { it.netR(cost) })
+
+        /** @param results R of each closed trade, oldest exit first. */
+        fun ofResults(results: List<Double>): HighWinStats {
             var wins = 0
             var closed = 0
             var sum = 0.0
@@ -137,7 +141,7 @@ data class HighWinStats(
             var drawdown = 0.0
             var run = 0
             var longest = 0
-            for (r in trades.sortedBy { it.exitTimeUtcMs }.mapNotNull { it.netR(cost) }) {
+            for (r in results) {
                 closed++
                 sum += r
                 if (r > 0.0) {

@@ -150,6 +150,12 @@ enum class ChartStudyId(
         requiresTimeAxis = true,
         contextHint = "Any symbol and timeframe. Loads its own M5, M1 and D1 candles. Experimental, signals only",
     ),
+    SWEEP_HUNTER(
+        "Sweep Hunter",
+        0,
+        requiresTimeAxis = true,
+        contextHint = "Liquidity sweeps, 1:1. Any symbol and timeframe. Loads its own M15 and D1 candles. Experimental, signals only",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }

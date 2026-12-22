@@ -35,10 +35,17 @@ object HighWinEvidence {
 
     /** Test results of each mode on [symbol]; a mode is missing when it was not tested there. */
     fun of(symbol: String): Map<HighWinMode, List<HighWinTest>> {
-        val name = MarketSymbolClassifier.canonicalSymbol(symbol)
-        val entry = ENTRIES.firstOrNull { e -> e.names.any { name.startsWith(it) } } ?: return emptyMap()
+        val entry = entry(symbol) ?: return emptyMap()
         return mapOf(HighWinMode.HALF to entry.half, HighWinMode.WIDE to entry.wide, HighWinMode.DIP to entry.dip)
             .filterValues { it.isNotEmpty() }
+    }
+
+    /** One name for a market that providers call differently: "GER40" and "DEUIDXEUR" are both "DEUIDX". */
+    fun marketName(symbol: String): String? = entry(symbol)?.names?.first()
+
+    private fun entry(symbol: String): Entry? {
+        val name = MarketSymbolClassifier.canonicalSymbol(symbol)
+        return ENTRIES.firstOrNull { e -> e.names.any { name.startsWith(it) } }
     }
 
     private val ENTRIES = listOf(
