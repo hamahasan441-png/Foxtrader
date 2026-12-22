@@ -13,6 +13,8 @@ import com.foxtrader.app.domain.usecase.stronglevel.BrokerOffset
 import com.foxtrader.app.domain.usecase.stronglevel.HistoryCoverage
 import com.foxtrader.app.domain.usecase.stronglevel.ProvisionalTouch
 import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelChartScan
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelChartScanner
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelClosedCandles
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelFreshness
@@ -87,6 +89,20 @@ class StrongLevelCoordinator
         private val loading = ConcurrentHashMap.newKeySet<String>()
         private val historyErrors = ConcurrentHashMap<String, String>()
 
+        @Volatile
+        private var chartTimeframe: Timeframe = Timeframe.M15
+
+        @Volatile
+        private var chartScan: ScanResult? = null
+        private var scanJob: Job? = null
+
+        private class ScanResult(
+            val timeframe: Timeframe,
+            val scan: StrongLevelChartScan,
+            val firstMs: Long,
+            val lastMs: Long,
+        )
+
         /** Keep controller settings in sync with the persisted user settings. */
         fun applySettings() {
             controller.settings = settingsStore.settings.value
@@ -108,9 +124,11 @@ class StrongLevelCoordinator
             if (StrongLevelSymbol.fromSymbol(key) == null) {
                 loading.remove(key)
                 historyErrors.remove(key)
+                scanJob?.cancel()
                 scope.launch { publish(key) }
                 return
             }
+            startScan(key)
             loadJobs[key] = scope.launch {
                 publish(key)
                 loadHistory(key, generation)
@@ -169,7 +187,8 @@ class StrongLevelCoordinator
             if (symbol != activeSymbol) return
             try {
                 val view = base ?: controllerMutex.withLock { controller.view(symbol) }
-                _state.value = view.copy(
+                val scan = chartScan?.takeIf { it.timeframe == scanTimeframe() }?.scan
+                _state.value = StrongLevelChartScanner.merge(view, scan).copy(
                     historyLoading = symbol in loading,
                     historyError = historyErrors[symbol],
                 )
@@ -178,6 +197,87 @@ class StrongLevelCoordinator
             } catch (_: Exception) {
                 // Keep the last valid view.
             }
+        }
+
+        /** The chart moved to another timeframe: analyse that timeframe's candles. */
+        fun setChartTimeframe(timeframe: Timeframe) {
+            if (chartTimeframe == timeframe) return
+            chartTimeframe = timeframe
+            if (scanJob != null && StrongLevelSymbol.fromSymbol(activeSymbol) != null) startScan(activeSymbol)
+        }
+
+        /** Stops are far smaller than an H4 or D1 candle, so those charts use H1 candles. */
+        private fun scanTimeframe(): Timeframe =
+            chartTimeframe.takeIf { it.minutes <= Timeframe.H1.minutes } ?: Timeframe.H1
+
+        /**
+         * Analyse the last 5,000 chart candles now and after every new candle.
+         * Independent of the M1 history load, so the chart is never empty while
+         * that is running or when the provider has too little M1 data.
+         */
+        private fun startScan(key: String) {
+            scanJob?.cancel()
+            val timeframe = scanTimeframe()
+            scanJob = scope.launch {
+                publish(key)
+                val startedMs = System.currentTimeMillis()
+                // The chart is already downloading its own timeframe; give it time first.
+                var nextRefreshMs = if (timeframe == chartTimeframe) startedMs + SCAN_CHART_LOAD_MS else startedMs
+                while (isActive) {
+                    try {
+                        val now = System.currentTimeMillis()
+                        if (scanIsDue(key, timeframe, startedMs, now)) {
+                            val behind = !runScan(key, timeframe, now)
+                            if (behind && now >= nextRefreshMs) {
+                                nextRefreshMs = now + SCAN_REFRESH_MS
+                                marketRepository.refreshCandles(key, timeframe, StrongLevelChartScanner.MAX_CANDLES)
+                                runScan(key, timeframe, System.currentTimeMillis())
+                            }
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        // Keep the last scan; the next round retries.
+                    }
+                    delay(if (currentScan(key, timeframe) == null) SCAN_FIRST_POLL_MS else TICKER_INTERVAL_MS)
+                }
+            }
+        }
+
+        private fun currentScan(key: String, timeframe: Timeframe): ScanResult? =
+            chartScan?.takeIf { it.timeframe == timeframe && it.scan.symbol == key }
+
+        private fun scanIsDue(key: String, timeframe: Timeframe, startedMs: Long, now: Long): Boolean {
+            if (!settingsStore.settings.value.enabled) return false
+            val last = currentScan(key, timeframe) ?: return true
+            // The chart's history can still be growing right after it opened.
+            if (now - startedMs < SCAN_SETTLE_MS) return true
+            return now >= last.lastMs + 2 * timeframe.minutes * MINUTE_MS + StrongLevelClosedCandles.DEFAULT_GRACE_MS
+        }
+
+        /** Scans the cached candles. Returns false when they are missing, few or out of date. */
+        private suspend fun runScan(key: String, timeframe: Timeframe, now: Long): Boolean {
+            val barMs = timeframe.minutes * MINUTE_MS
+            val closed = StrongLevelClosedCandles
+                .select(realCandles(marketRepository.getSourcedCandles(key, timeframe)), now, candleMs = barMs) { it.timestamp }
+                .takeLast(StrongLevelChartScanner.MAX_CANDLES)
+            if (closed.isEmpty()) return false
+            val first = closed.first().timestamp
+            val last = closed.last().timestamp
+            val done = currentScan(key, timeframe)
+            if (done == null || done.firstMs != first || done.lastMs != last) {
+                val previous = storage.loadScan(key, timeframe)
+                val scan = StrongLevelChartScanner.scan(key, timeframe.minutes, closed.map { it.toRaw() }, previous)
+                    ?: return false
+                if (scan.history != previous) storage.saveScan(key, timeframe, scan.history)
+                // Never publish a scan for a chart that has moved on.
+                if (key != activeSymbol || timeframe != scanTimeframe()) return true
+                chartScan = ScanResult(timeframe, scan, first, last)
+                publish(key)
+            }
+            val upToDate = last + 2 * barMs + StrongLevelClosedCandles.DEFAULT_GRACE_MS > now ||
+                !StrongLevelFreshness.isMarketOpenUtc(now)
+            return closed.size >= SCAN_MIN_CANDLES && upToDate
         }
 
         private suspend fun loadHistory(key: String, generation: Long) {
@@ -548,5 +648,10 @@ class StrongLevelCoordinator
             const val CATCH_UP_MAX_BARS = PAGE_BARS - 100L
             const val RETRY_HISTORY_MS = 120_000L
             const val EXTEND_RETRY_MS = 5 * 60_000L
+            const val SCAN_MIN_CANDLES = 1_000
+            const val SCAN_CHART_LOAD_MS = 15_000L
+            const val SCAN_FIRST_POLL_MS = 2_000L
+            const val SCAN_SETTLE_MS = 60_000L
+            const val SCAN_REFRESH_MS = 5 * 60_000L
         }
     }

@@ -132,6 +132,7 @@ object StrongLevelClosedCandles {
         candles: List<T>,
         nowMs: Long,
         graceMs: Long = DEFAULT_GRACE_MS,
+        candleMs: Long = CANDLE_MS,
         openTimeMs: (T) -> Long,
     ): List<T> {
         if (candles.isEmpty()) return emptyList()
@@ -139,7 +140,7 @@ object StrongLevelClosedCandles {
         for (c in candles) newest = maxOf(newest, openTimeMs(c))
         return candles.filter { c ->
             val t = openTimeMs(c)
-            t > 0L && (t < newest || t + CANDLE_MS + graceMs <= nowMs)
+            t > 0L && (t < newest || t + candleMs + graceMs <= nowMs)
         }
     }
 

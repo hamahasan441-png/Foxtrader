@@ -2,6 +2,7 @@ package com.foxtrader.app.feature.stronglevel.presentation
 
 import androidx.lifecycle.ViewModel
 import com.foxtrader.app.data.stronglevel.StrongLevelSettingsStore
+import com.foxtrader.app.domain.model.Timeframe
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
@@ -21,7 +22,8 @@ class StrongLevelViewModel
 
         private var loadedSymbol: String? = null
 
-        fun load(symbol: String) {
+        fun load(symbol: String, timeframe: Timeframe) {
+            coordinator.setChartTimeframe(timeframe)
             val key = symbol.uppercase()
             if (loadedSymbol == key) return
             loadedSymbol = key

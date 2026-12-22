@@ -48,7 +48,7 @@ class StrongLevelEngine internal constructor(
     val lastClose: Double get() = state.pending?.close ?: Double.NaN
 
     /** U = Wilder ATR(14) of the last completed M15 bar. NaN before the first one. */
-    val currentAtr: Double get() = state.m15.atr ?: Double.NaN
+    val currentAtr: Double get() = (state.m15.atr ?: Double.NaN) * config.unitAtrScale
 
     /**
      * Feed one closed M1 candle (UTC open time, strictly increasing).
@@ -68,7 +68,7 @@ class StrongLevelEngine internal constructor(
         val h1Closed = state.h1.add(candle)
         val h4Closed = state.h4.add(candle)
         val dayClosed = state.daily.add(candle)
-        val uAtCandle = state.m15.atr ?: Double.NaN
+        val uAtCandle = currentAtr
 
         // 2) New POIs from finalized timeframe bars (order M15 -> H1 -> H4 like reference.py).
         if (m15Closed) detectPoi(state.m15, k, candle.timeUtcMs, events)
@@ -221,6 +221,7 @@ class StrongLevelEngine internal constructor(
     // ---------------------------------------------------------------------
 
     private fun detectPoi(tf: TfState, activeIndex: Int, activeTimeMs: Long, events: MutableList<StrongLevelEvent>) {
+        if (!config.canBuild(tf.tf)) return
         val bars = tf.bars
         val i = bars.size - 1
         if (i < config.poiFirstBar) return

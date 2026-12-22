@@ -46,6 +46,7 @@ import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelLotSize
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelTradeStats
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import com.foxtrader.app.domain.usecase.stronglevel.SymbolContractSpec
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelFormat
@@ -86,8 +87,9 @@ fun StrongLevelChartPanel(
     val status = panelStatus(def, state, settings)
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = colors.surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, colors.borderStrong),
+        // Closed, it is one line of text on the chart; only the opened details get a card.
+        color = colors.surface.copy(alpha = if (expanded) 0.92f else 0.45f),
+        border = if (expanded) BorderStroke(1.dp, colors.borderStrong) else null,
         modifier = modifier
             .widthIn(max = 244.dp)
             .heightIn(max = 380.dp),
@@ -135,8 +137,9 @@ fun StrongLevelChartPanel(
                         .padding(start = 10.dp, end = 2.dp),
                 )
             }
-            Summary(def, symbol, state, settings, livePrice, onUpdateSettings, onToggleSymbol)
+            if (!expanded) state?.let { tradeStatsText(it) }?.let { Line(it, colors.textSecondary) }
             if (expanded) {
+                Summary(def, symbol, state, settings, livePrice, onUpdateSettings, onToggleSymbol)
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -164,6 +167,7 @@ private fun panelStatus(
         def == null -> "XAUUSD · EURUSD only" to colors.textMuted
         !settings.enabled -> "OFF" to colors.textMuted
         state == null -> "loading…" to colors.textSecondary
+        state.usingChartScan -> "${scanText(state)} · alerts wait for M1" to colors.textSecondary
         state.insufficientData && state.historyLoading -> {
             val days = (state.coverage as? HistoryCoverage.Insufficient)?.days ?: 0.0
             "loading history ${oneDecimal(days)} d" to colors.textSecondary
@@ -203,7 +207,7 @@ private fun Summary(
         return
     }
     if (state == null) return
-    if (state.insufficientData) {
+    if (!state.analysisReady) {
         if (!state.historyLoading) {
             Line("Needs 15+ days of real M1 history. No signals yet.", colors.bearishText)
             state.historyError?.let { Line(it, colors.bearishText) }
@@ -222,7 +226,7 @@ private fun Summary(
                 Line("Skipped ${StrongLevelFormat.time(s.timeUtcMs)} ${s.side.label} · ${s.status.name}", colors.textMuted)
             }
     }
-    state.historyError?.takeIf { !state.insufficientData }?.let { Line(it, colors.bearishText) }
+    state.historyError?.takeIf { state.analysisReady }?.let { Line(it, colors.bearishText) }
     if (def !in settings.symbols) {
         ActionLine("Alerts off for ${def.label}", "Turn on") { onToggleSymbol(def) }
     }
@@ -255,6 +259,12 @@ private fun SignalLine(symbol: String, state: StrongLevelViewState, livePrice: D
 @Composable
 private fun Details(symbol: String, state: StrongLevelViewState, livePrice: Double?) {
     SignalCard(symbol, state, livePrice)
+    tradeStatsText(state)?.let { stats ->
+        Section("Trades on the chart") {
+            Line(stats, FoxTheme.colors.textSecondary)
+            Line("Gross result, before spread and costs. Hollow arrows were found on chart candles, not on M1.", FoxTheme.colors.textMuted)
+        }
+    }
     SkippedSignals(state.signals)
     StatusRows(symbol, state)
     LotSizeHelper(symbol = symbol, lastSignal = state.signals.lastOrNull { it.status == SignalStatus.OK })
@@ -321,6 +331,7 @@ private fun StatusRows(symbol: String, state: StrongLevelViewState) {
             is HistoryCoverage.Full -> add("History ${oneDecimal(c.days)} days of M1")
             is HistoryCoverage.Insufficient -> add("INSUFFICIENT_DATA (${oneDecimal(c.days)} days)")
         }
+        if (state.scanCandles > 0) add("Chart analysis: ${scanText(state)}")
         when (state.feedState) {
             is FeedState.Stale -> add("STALE · feed older than 3 minutes · new alerts stopped")
             is FeedState.UnknownBrokerOffset -> add("Unknown broker time offset · signals blocked")
@@ -479,6 +490,18 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
         Text(label, style = MaterialTheme.typography.bodySmall)
         Switch(checked = checked, onCheckedChange = onChange)
     }
+}
+
+private fun scanText(state: StrongLevelViewState): String {
+    val tf = if (state.scanBarMinutes == 60) "H1" else "M${state.scanBarMinutes}"
+    return "${state.scanCandles} $tf candles"
+}
+
+/** "42 trades · 45% won · +12.30R", or null before the first closed trade. */
+private fun tradeStatsText(state: StrongLevelViewState): String? {
+    val stats = StrongLevelTradeStats.of(state.signals)
+    if (stats.closed == 0) return null
+    return "${stats.closed} trades · ${String.format(Locale.US, "%.0f", stats.winPercent)}% won · ${StrongLevelFormat.r(stats.netR)}"
 }
 
 private fun oneDecimal(v: Double): String = String.format(Locale.US, "%.1f", v)
