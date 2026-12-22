@@ -39,6 +39,7 @@ import com.foxtrader.app.domain.usecase.highwin.HighWinRisk
 import com.foxtrader.app.domain.usecase.highwin.HighWinSettings
 import com.foxtrader.app.domain.usecase.highwin.HighWinStats
 import com.foxtrader.app.domain.usecase.highwin.HighWinTrade
+import com.foxtrader.app.domain.usecase.stronglevel.LotSizeResult
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.feature.highwin.presentation.HighWinFormat
 import com.foxtrader.app.feature.highwin.presentation.HighWinState
@@ -201,37 +202,17 @@ private fun Risk(
     val colors = FoxTheme.colors
     val own = settings.forSymbol(symbol)
     val currency = settings.accountCurrency
-    val quote = HighWinRisk.quoteCurrency(symbol)
     Section("Risk · maximum ${percent(HighWinSettings.MAX_RISK_PERCENT)} per trade") {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            HighWinSettings.ACCOUNT_CURRENCIES.forEach { c ->
-                FilterChip(
-                    selected = c == currency,
-                    onClick = { onUpdate { it.copy(accountCurrency = c) } },
-                    label = { Text(c, style = MaterialTheme.typography.labelSmall) },
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NumberField("Balance", settings.balance, "balance") { v -> onUpdate { it.copy(balance = v ?: 0.0) } }
-            NumberField("Risk %", settings.riskPercent, "risk") { v ->
-                onUpdate { it.copy(riskPercent = (v ?: 0.0).coerceAtMost(HighWinSettings.MAX_RISK_PERCENT)) }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NumberField("Spread (price)", own.cost, symbol) { v -> onUpdate { s -> s.withSymbol(symbol) { it.copy(cost = v ?: 0.0) } } }
-            NumberField("1 lot = units", own.contractSize ?: HighWinRisk.defaultContractSize(symbol), symbol) { v ->
-                onUpdate { s -> s.withSymbol(symbol) { it.copy(contractSize = v?.takeIf { x -> x > 0.0 }) } }
-            }
-        }
         val trade = trades.maxByOrNull { it.timeUtcMs }
-        val price = trade?.entry ?: 0.0
-        if (own.quoteRate != null || (price > 0.0 && HighWinRisk.quoteRate(symbol, price, settings) == null)) {
-            Row { NumberField("1 ${quote ?: "price unit"} in $currency", own.quoteRate, symbol + currency) { v ->
-                onUpdate { s -> s.withSymbol(symbol) { it.copy(quoteRate = v?.takeIf { x -> x > 0.0 }) } }
-            } }
+        AccountFields(symbol, trade?.entry, settings, onUpdate)
+        if (trade != null) {
+            PositionSize(
+                name = "${trade.mode.label} ${trade.side.label} ${HighWinFormat.time(trade.timeUtcMs)}",
+                stop = trade.stop,
+                size = HighWinRisk.lotSize(symbol, trade, settings),
+                currency = currency,
+            )
         }
-        if (trade != null) PositionSize(symbol, trade, settings)
         val stats = HighWinStats.of(trades, own.cost)
         if (stats.closed > 0) {
             Line(
@@ -250,17 +231,54 @@ private fun Risk(
     }
 }
 
+/** Balance, risk, spread and contract size of [symbol]. [entry] is a recent price, used to see whether an exchange rate is needed. */
 @Composable
-private fun PositionSize(symbol: String, trade: HighWinTrade, settings: HighWinSettings) {
+internal fun AccountFields(
+    symbol: String,
+    entry: Double?,
+    settings: HighWinSettings,
+    onUpdate: ((HighWinSettings) -> HighWinSettings) -> Unit,
+) {
+    val own = settings.forSymbol(symbol)
+    val currency = settings.accountCurrency
+    val quote = HighWinRisk.quoteCurrency(symbol)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        HighWinSettings.ACCOUNT_CURRENCIES.forEach { c ->
+            FilterChip(
+                selected = c == currency,
+                onClick = { onUpdate { it.copy(accountCurrency = c) } },
+                label = { Text(c, style = MaterialTheme.typography.labelSmall) },
+            )
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        NumberField("Balance", settings.balance, "balance") { v -> onUpdate { it.copy(balance = v ?: 0.0) } }
+        NumberField("Risk %", settings.riskPercent, "risk") { v ->
+            onUpdate { it.copy(riskPercent = (v ?: 0.0).coerceAtMost(HighWinSettings.MAX_RISK_PERCENT)) }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        NumberField("Spread (price)", own.cost, symbol) { v -> onUpdate { s -> s.withSymbol(symbol) { it.copy(cost = v ?: 0.0) } } }
+        NumberField("1 lot = units", own.contractSize ?: HighWinRisk.defaultContractSize(symbol), symbol) { v ->
+            onUpdate { s -> s.withSymbol(symbol) { it.copy(contractSize = v?.takeIf { x -> x > 0.0 }) } }
+        }
+    }
+    if (own.quoteRate != null || (entry != null && HighWinRisk.quoteRate(symbol, entry, settings) == null)) {
+        Row { NumberField("1 ${quote ?: "price unit"} in $currency", own.quoteRate, symbol + currency) { v ->
+            onUpdate { s -> s.withSymbol(symbol) { it.copy(quoteRate = v?.takeIf { x -> x > 0.0 }) } }
+        } }
+    }
+}
+
+@Composable
+internal fun PositionSize(name: String, stop: Double, size: LotSizeResult?, currency: String) {
     val colors = FoxTheme.colors
-    val size = HighWinRisk.lotSize(symbol, trade, settings)
-    val name = "${trade.mode.label} ${trade.side.label} ${HighWinFormat.time(trade.timeUtcMs)}"
     when {
         size == null -> Line("Enter the exchange rate to get a lot size.", colors.warning)
         size.lots <= 0.0 -> Line("Enter a balance to get a lot size.", colors.warning)
         else -> Line(
             "Newest trade ($name): ${String.format(Locale.US, "%.2f", size.lots)} lot · loses " +
-                "${HighWinFormat.money(size.actualRiskAmount, settings.accountCurrency)} at SL ${HighWinFormat.price(trade.stop)}",
+                "${HighWinFormat.money(size.actualRiskAmount, currency)} at SL ${HighWinFormat.price(stop)}",
             colors.textPrimary,
         )
     }

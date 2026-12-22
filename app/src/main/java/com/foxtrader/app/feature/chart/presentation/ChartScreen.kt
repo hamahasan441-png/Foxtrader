@@ -101,7 +101,9 @@ import com.foxtrader.app.feature.chart.presentation.components.ChartPaneStack
 import com.foxtrader.app.feature.chart.presentation.components.ReplayControlBar
 import com.foxtrader.app.feature.chart.presentation.components.StrongLevelChartPanel
 import com.foxtrader.app.feature.chart.presentation.components.HighWinChartPanel
+import com.foxtrader.app.feature.chart.presentation.components.SweepHunterChartPanel
 import com.foxtrader.app.feature.highwin.presentation.HighWinViewModel
+import com.foxtrader.app.feature.sweephunter.presentation.SweepHunterViewModel
 import com.foxtrader.app.feature.calculator.presentation.PositionCalculatorSheet
 import com.foxtrader.app.feature.chart.presentation.components.SymbolPickerDialog
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelViewModel
@@ -137,6 +139,7 @@ fun ChartScreen(
     viewModel: ChartViewModel = hiltViewModel(),
     strongLevelViewModel: StrongLevelViewModel = hiltViewModel(),
     highWinViewModel: HighWinViewModel = hiltViewModel(),
+    sweepHunterViewModel: SweepHunterViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strongLevelState by strongLevelViewModel.state.collectAsStateWithLifecycle()
@@ -156,6 +159,13 @@ fun ChartScreen(
     val highWinTrades = remember(highWinForChart, highWinSettings.modes) {
         highWinForChart?.trades(highWinSettings.modes).orEmpty()
     }
+    val sweepState by sweepHunterViewModel.state.collectAsStateWithLifecycle()
+    val sweepModes by sweepHunterViewModel.modes.collectAsStateWithLifecycle()
+    val sweepAccount by sweepHunterViewModel.account.collectAsStateWithLifecycle()
+    LaunchedEffect(state.symbol, state.indicators.sweepHunter) {
+        if (state.indicators.sweepHunter) sweepHunterViewModel.start(state.symbol) else sweepHunterViewModel.stop()
+    }
+    val sweepForChart = sweepState.takeIf { it.symbol == state.symbol }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -495,6 +505,8 @@ fun ChartScreen(
                             strongLevelState = strongLevelForChart,
                             strongLevelSettings = strongLevelSettings,
                             highWinTrades = highWinTrades,
+                            sweepAnalysis = sweepForChart?.analysis,
+                            sweepModes = sweepModes,
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
                             autoFibLevels = state.autoFibLevels,
@@ -573,6 +585,19 @@ fun ChartScreen(
                                     livePrice = state.lastPrice,
                                     onUpdateSettings = highWinViewModel::updateSettings,
                                     onRemove = { viewModel.updateIndicators { it.copy(highWin = false) } },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (state.indicators.sweepHunter) {
+                                SweepHunterChartPanel(
+                                    symbol = state.symbol,
+                                    state = sweepForChart,
+                                    modes = sweepModes,
+                                    account = sweepAccount,
+                                    livePrice = state.lastPrice,
+                                    onSetModes = sweepHunterViewModel::setModes,
+                                    onUpdateAccount = sweepHunterViewModel::updateAccount,
+                                    onRemove = { viewModel.updateIndicators { it.copy(sweepHunter = false) } },
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                             }

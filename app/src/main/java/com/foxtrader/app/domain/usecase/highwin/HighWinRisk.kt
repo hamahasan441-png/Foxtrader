@@ -82,15 +82,18 @@ object HighWinRisk {
     }
 
     /** Lot size for [trade], never above the chosen risk unless the smallest lot already is. Null without a rate. */
-    fun lotSize(symbol: String, trade: HighWinTrade, settings: HighWinSettings): LotSizeResult? {
-        val rate = quoteRate(symbol, trade.entry, settings) ?: return null
+    fun lotSize(symbol: String, trade: HighWinTrade, settings: HighWinSettings): LotSizeResult? =
+        lotSize(symbol, trade.entry, trade.stop, settings)
+
+    fun lotSize(symbol: String, entry: Double, stop: Double, settings: HighWinSettings): LotSizeResult? {
+        val rate = quoteRate(symbol, entry, settings) ?: return null
         val contract = settings.forSymbol(symbol).contractSize ?: defaultContractSize(symbol)
         return StrongLevelLotSize.calculate(
             LotSizeRequest(
                 accountBalance = settings.balance,
                 riskPercent = settings.riskPercent,
-                entryPrice = trade.entry * rate,
-                stopLossPrice = trade.stop * rate,
+                entryPrice = entry * rate,
+                stopLossPrice = stop * rate,
                 spec = SymbolContractSpec(symbol, contract, MIN_LOT, MIN_LOT),
             ),
         )

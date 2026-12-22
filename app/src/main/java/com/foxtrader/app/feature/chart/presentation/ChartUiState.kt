@@ -99,6 +99,7 @@ data class IndicatorToggles(
     val myfxbook: Boolean = true,
     val strongLevel: Boolean = false,
     val highWin: Boolean = false,
+    val sweepHunter: Boolean = false,
     val smcVisualMode: SmcVisualMode = SmcVisualMode.MINIMAL,
     val activeStrategy: StrategyType? = null,
     val activeBlueprintId: String? = null,
@@ -110,7 +111,7 @@ data class IndicatorToggles(
             ichimoku || keltner || donchian || pivotPoints || volumeProfile || marketProfile ||
             supportResistance || fibonacci || confluence || orderBlocks || fairValueGaps ||
             liquidity || sessions || structure || litX || lit || sms || smt || tradePro || binary3m ||
-            rsi || rsiOrderFlow || rsiReversal || liquiditySweep || virginWick || pivotSweepDivergence || valueAreaLiquidityRejection || amd || nascent || apex || compass || crucible || keystone || macd || volume || stochastic || obv || moneyFlowIndex || myfxbook || strongLevel || highWin ||
+            rsi || rsiOrderFlow || rsiReversal || liquiditySweep || virginWick || pivotSweepDivergence || valueAreaLiquidityRejection || amd || nascent || apex || compass || crucible || keystone || macd || volume || stochastic || obv || moneyFlowIndex || myfxbook || strongLevel || highWin || sweepHunter ||
             activeStrategy != null || activeBlueprintId != null || allStrategies
 
     val smcSuiteActive: Boolean

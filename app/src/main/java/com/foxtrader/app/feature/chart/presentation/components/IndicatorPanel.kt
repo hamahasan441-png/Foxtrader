@@ -164,6 +164,9 @@ fun IndicatorPanel(
                         StudyItem("High Win (Half / Wide / Dip)", ChartStudyId.HIGH_WIN, toggles.highWin) { t ->
                             t.copy(highWin = !t.highWin)
                         },
+                        StudyItem("Sweep Hunter (Prime / Swing)", ChartStudyId.SWEEP_HUNTER, toggles.sweepHunter) { t ->
+                            t.copy(sweepHunter = !t.sweepHunter)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )
