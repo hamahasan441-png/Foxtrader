@@ -114,6 +114,9 @@ data class StrongLevelSignal(
     val rewardRisk: Double get() = kotlin.math.abs(tp - entry) / kotlin.math.abs(entry - sl)
     val levelSourceLabel: String get() = source.label
     val isOpen: Boolean get() = taken && exitReason == null
+
+    /** Closed above zero before costs, whether by target or by time. */
+    val isWin: Boolean get() = (rGross ?: 0.0) > 0.0
 }
 
 /** Provisional between-close state: an armed level is being touched right now. */

@@ -90,8 +90,34 @@ class StrongLevelV2Test {
     }
 
     @Test
+    fun m1KeepsTheEntryAndNeverUsesAStopSmallerThanTheMinimum() {
+        val trades = full.m1!!.signals
+        assertTrue(trades.isNotEmpty())
+        val touches = base.associateBy { it.timeUtcMs to it.side }
+        for (t in trades) {
+            assertEquals(touches.getValue(t.timeUtcMs to t.side).entry, t.entry, 0.0)
+            assertTrue(kotlin.math.abs(t.entry - t.sl) >= 5.0 - 1e-9)
+            assertEquals(3.0, t.rewardRisk, 1e-9)
+            // After 6 hours the trade closes on the next candle, which can be after a weekend.
+            val held = t.exitTimeUtcMs!! - t.timeUtcMs
+            assertTrue(held <= 360 * 60_000L || t.exitReason == ExitReason.TIME)
+        }
+    }
+
+    @Test
+    fun switchesDecideWhichTradesAreListed() {
+        val view = StrongLevelV2.attach(StrongLevelController().view("XAUUSD").copy(signals = base), full, null)
+        assertEquals(listOf(PoiTimeframe.M15, PoiTimeframe.H1, PoiTimeframe.H4), view.trends.map { it.timeframe })
+        val all = StrongLevelSettings().visibleTrades(view)
+        assertEquals(StrongLevelStrategy.entries.toSet(), all.map { it.strategy }.toSet())
+        assertTrue(all.all { it.status == SignalStatus.OK })
+        val onlyM1 = StrongLevelSettings(overlaySignals = false, overlayV2 = false, overlayScalp = false)
+        assertEquals(full.m1!!.signals, onlyM1.visibleTrades(view))
+    }
+
+    @Test
     fun oneTradeAtATimePerStrategy() {
-        for (list in listOf(full.trend!!.signals, full.lit!!.signals, full.scalp!!.signals)) {
+        for (list in listOf(full.trend!!.signals, full.lit!!.signals, full.scalp!!.signals, full.m1!!.signals)) {
             list.zipWithNext { a, b -> assertTrue(b.timeUtcMs > a.exitTimeUtcMs!!) }
         }
     }
@@ -101,7 +127,13 @@ class StrongLevelV2Test {
         for (cut in listOf(candles.size / 2, candles.size * 3 / 4 + 7)) {
             val seen = candles.subList(0, cut)
             val early = StrongLevelV2.analyse(1, seen, base.filter { it.timeUtcMs <= seen[cut - 2].timeUtcMs })
-            for ((part, whole) in listOf(early.trend!! to full.trend!!, early.lit!! to full.lit!!, early.scalp!! to full.scalp!!)) {
+            val pairs = listOf(
+                early.trend!! to full.trend!!,
+                early.lit!! to full.lit!!,
+                early.scalp!! to full.scalp!!,
+                early.m1!! to full.m1!!,
+            )
+            for ((part, whole) in pairs) {
                 assertEquals(
                     whole.signals.filter { it.timeUtcMs <= part.coveredUntilUtcMs }.map { it.opening() },
                     part.signals.map { it.opening() },
@@ -120,7 +152,13 @@ class StrongLevelV2Test {
             val window = candles.subList(end - 60 * 1440, end)
             val before = last
             last = StrongLevelV2.analyse(1, window, base.filter { it.timeUtcMs <= window[window.size - 2].timeUtcMs }, before)
-            for ((old, now) in listOf(before.trend to last.trend, before.lit to last.lit, before.scalp to last.scalp)) {
+            val pairs = listOf(
+                before.trend to last.trend,
+                before.lit to last.lit,
+                before.scalp to last.scalp,
+                before.m1 to last.m1,
+            )
+            for ((old, now) in pairs) {
                 val byKey = now?.signals.orEmpty().associateBy { it.timeUtcMs }
                 for (s in old?.signals.orEmpty()) {
                     val kept = byKey.getValue(s.timeUtcMs)
@@ -144,7 +182,11 @@ class StrongLevelV2Test {
         assertNull(scan(15).lit)
         assertTrue(scan(5).scalp != null)
         assertNull(scan(15).scalp)
-        assertEquals(StrongLevelV2Result(), scan(60))
+        assertNull(scan(5).m1)
+        val h1 = scan(60)
+        assertEquals(StrongLevelV2Result(trends = h1.trends), h1)
+        // H1 candles still tell the H1 and H4 trend, but not the M15 one.
+        assertEquals(listOf(PoiTimeframe.H1, PoiTimeframe.H4), h1.trends.map { it.timeframe })
     }
 
     @Test
@@ -167,7 +209,7 @@ class StrongLevelV2Test {
     fun recordsSurviveARestart() {
         val context = mockk<Context> { every { filesDir } returns folder.root }
         val prefs = mockk<AppPreferences> { every { dataProvider } returns MutableStateFlow(DataProvider.DUKASCOPY) }
-        val saved = StrongLevelV2Result(full.trend, full.lit, full.scalp)
+        val saved = StrongLevelV2Result(full.trend, full.lit, full.scalp, full.m1)
         StrongLevelStorage(context, prefs).saveV2("XAUUSD", null, StrongLevelV2Result(), saved)
         val restarted = StrongLevelStorage(context, prefs)
         assertEquals(saved, restarted.loadV2("XAUUSD", null))

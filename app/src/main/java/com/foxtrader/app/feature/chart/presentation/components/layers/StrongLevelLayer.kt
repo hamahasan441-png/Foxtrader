@@ -44,8 +44,8 @@ private const val MAX_EDGE_TAGS = 3
 private const val PRIORITY_OPEN_TRADE = -2
 private const val PRIORITY_EDGE = -1
 private const val PRIORITY_ARMED = 1
-private const val PRIORITY_OUTCOME = 2
-private const val PRIORITY_SIGNAL = 3
+private const val PRIORITY_SIGNAL = 2
+private const val PRIORITY_OUTCOME = 3
 private const val PRIORITY_LEVEL = 4
 private const val PRIORITY_ZONE = 5
 private const val PRIORITY_SKIPPED = 6
@@ -215,10 +215,8 @@ internal fun DrawScope.drawStrongLevelOverlay(
         // A V1 trade that V2 also takes is the same trade: draw it once, labelled V2.
         val shared = v2.filter { it.strategy == StrongLevelStrategy.V2_TREND }.mapTo(HashSet()) { it.timeUtcMs to it.side }
         val drawn = v1.filter { (it.timeUtcMs to it.side) !in shared } + v2
-        // Scalp often enters on the same touch: one arrow and one label then name both.
-        val (scalps, others) = drawn.filter { it.status == SignalStatus.OK }.partition { it.strategy == StrongLevelStrategy.V2_SCALP }
-        val scalpKeys = scalps.mapTo(HashSet()) { it.timeUtcMs to it.side }
-        val otherKeys = others.mapTo(HashSet()) { it.timeUtcMs to it.side }
+        // Several strategies often enter on the same touch: one arrow and one label then name them all.
+        val sameEntry = drawn.filter { it.status == SignalStatus.OK }.groupBy { Triple(it.timeUtcMs, it.side, it.entry) }
         val v1Open = state.openSignal?.takeIf { it.exitReason == null }?.dedupeKey
         for (open in drawn) {
             val isOpen = if (open.strategy == StrongLevelStrategy.V1) open.dedupeKey == v1Open else open.isOpen
@@ -282,10 +280,10 @@ internal fun DrawScope.drawStrongLevelOverlay(
                 }
             }
             s.lit?.let { drawLitSteps(s, it, viewport, cw, ch, scale, ::indexAtOrBefore, labels) }
-            if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
-            val isScalp = s.strategy == StrongLevelStrategy.V2_SCALP
-            val key = s.timeUtcMs to s.side
-            if (!entryInView || (isScalp && key in otherKeys)) continue
+            val together = sameEntry.getValue(Triple(s.timeUtcMs, s.side, s.entry)).sortedBy { it.strategy }
+            val outcomeName = if (together.size > 1) "${s.strategy.label} " else ""
+            if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore, outcomeName)?.let { labels += it }
+            if (!entryInView || together.first() !== s) continue
 
             val a = 6.5f * scale
             val path = Path()
@@ -302,8 +300,9 @@ internal fun DrawScope.drawStrongLevelOverlay(
             // Hollow arrow: found on chart candles, not confirmed on M1.
             if (s.barMinutes > 1) drawPath(path, color, style = Stroke(width = 1.5f * scale)) else drawPath(path, color)
             labels += OverlayLabel(
-                text = s.side.label + strategySuffix(s) +
-                    (if (!isScalp && key in scalpKeys) " + Scalp" else "") + if (s.late) " LATE" else "",
+                text = s.side.label +
+                    (if (together.size > 1) together.joinToString(" + ", " ") { it.strategy.label } else strategySuffix(s)) +
+                    if (s.late) " LATE" else "",
                 x = x,
                 baseline = if (s.side == SignalSide.BUY) {
                     yEntry + a + labelPaint.textSize + 1f * scale
@@ -445,6 +444,7 @@ private fun DrawScope.drawOutcome(
     ch: Float,
     scale: Float,
     indexAtOrBefore: (Long) -> Int,
+    namePrefix: String,
 ): OverlayLabel? {
     val exitTime = signal.exitTimeUtcMs ?: return null
     val exitPrice = signal.exitPrice ?: return null
@@ -459,7 +459,7 @@ private fun DrawScope.drawOutcome(
     drawCircle(color = color, radius = 3.4f * scale, center = Offset(x, y), style = Stroke(width = 1.6f * scale))
     val r = signal.rGross?.let { " " + StrongLevelFormat.r(it) } ?: ""
     return OverlayLabel(
-        text = "${reason.name}$r",
+        text = "$namePrefix${reason.name}$r",
         x = x + 5f * scale,
         baseline = y + 3f * scale,
         color = color,
