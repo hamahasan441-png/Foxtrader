@@ -13,6 +13,8 @@ data class StrongLevelSettings(
     val overlayLevels: Boolean = true,
     val overlayPois: Boolean = true,
     val overlaySignals: Boolean = true,
+    /** Draw V2 and LiT trades and sweep marks. Display only: alerts always come from V1. */
+    val overlayV2: Boolean = true,
 )
 
 /** Persistence boundary for engine snapshots (Room/DataStore/file in the app, in-memory in tests). */
@@ -95,6 +97,9 @@ data class StrongLevelViewState(
     val scanCandles: Int = 0,
     /** Length of the scanned candles in minutes. */
     val scanBarMinutes: Int = 0,
+    /** V2 and LiT trades. Kept apart from [signals], which are V1 and drive the alerts. */
+    val v2Signals: List<StrongLevelSignal> = emptyList(),
+    val sweeps: List<StrongLevelSweep> = emptyList(),
 ) {
     /** The M1 study is not ready, so levels, zones and signals come from the chart scan. */
     val usingChartScan: Boolean get() = insufficientData && scanCandles > 0

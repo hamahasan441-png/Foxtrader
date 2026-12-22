@@ -19,6 +19,7 @@ data class StrongLevelChartScan(
     val history: StrongLevelScanHistory,
     val currentAtr: Double,
     val lastPrice: Double,
+    val v2: StrongLevelV2Result = StrongLevelV2Result(),
 )
 
 /** Measured result of the closed trades on the chart. Gross: spread and costs are not included. */
@@ -57,6 +58,7 @@ object StrongLevelChartScanner {
         barMinutes: Int,
         candles: List<RawM1Candle>,
         previous: StrongLevelScanHistory? = null,
+        previousV2: StrongLevelV2Result = StrongLevelV2Result(),
     ): StrongLevelChartScan? {
         val config = StrongLevelConfig.forBars(barMinutes)
         val valid = StrongLevelCandleAdapter.adapt(
@@ -77,24 +79,26 @@ object StrongLevelChartScanner {
         val added = found.filter {
             previous == null || it.timeUtcMs > previous.coveredUntilUtcMs || it.timeUtcMs < previous.coveredFromUtcMs
         }
+        val history = StrongLevelScanHistory(
+            signals = StrongLevelSignalHistory.merge(kept, added),
+            coveredFromUtcMs = minOf(from, previous?.coveredFromUtcMs ?: from),
+            coveredUntilUtcMs = maxOf(until, previous?.coveredUntilUtcMs ?: until),
+        )
         return StrongLevelChartScan(
             symbol = symbol,
             barMinutes = barMinutes,
             candleCount = valid.size,
             levels = engine.levels(),
             pois = engine.pois(),
-            history = StrongLevelScanHistory(
-                signals = StrongLevelSignalHistory.merge(kept, added),
-                coveredFromUtcMs = minOf(from, previous?.coveredFromUtcMs ?: from),
-                coveredUntilUtcMs = maxOf(until, previous?.coveredUntilUtcMs ?: until),
-            ),
+            history = history,
             currentAtr = engine.currentAtr,
             lastPrice = engine.lastClose,
+            v2 = StrongLevelV2.analyse(barMinutes, valid, history.signals, previousV2),
         )
     }
 
     /** Close a recorded open trade with its own frozen SL and TP and the engine's exit rule. */
-    private fun closeIfHit(
+    internal fun closeIfHit(
         signal: StrongLevelSignal,
         candles: List<M1Candle>,
         config: StrongLevelConfig,

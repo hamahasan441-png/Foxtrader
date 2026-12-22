@@ -104,6 +104,9 @@ data class StrongLevelSignal(
     val late: Boolean = false,
     /** Length of the candles this signal was found on: 1 = M1 study, more = chart-candle scan. */
     val barMinutes: Int = 1,
+    val strategy: StrongLevelStrategy = StrongLevelStrategy.V1,
+    /** The BOS and IDM steps of a LiT trade. */
+    val lit: StrongLevelLitMarks? = null,
 ) {
     /** Deduplication key: symbol + touch minute + side. */
     val dedupeKey: String get() = "$symbol|$timeUtcMs|${side.name}"

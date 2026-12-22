@@ -11,14 +11,18 @@ import com.foxtrader.app.domain.model.Timeframe
 import com.foxtrader.app.domain.repository.MarketRepository
 import com.foxtrader.app.domain.usecase.stronglevel.BrokerOffset
 import com.foxtrader.app.domain.usecase.stronglevel.HistoryCoverage
+import com.foxtrader.app.domain.usecase.stronglevel.M1Candle
 import com.foxtrader.app.domain.usecase.stronglevel.ProvisionalTouch
 import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelCandleAdapter
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelChartScan
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelChartScanner
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelClosedCandles
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelController
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelFreshness
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSymbol
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelV2
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelV2Result
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -95,6 +99,14 @@ class StrongLevelCoordinator
         @Volatile
         private var chartScan: ScanResult? = null
         private var scanJob: Job? = null
+
+        /** Closed M1 candles of the active symbol and the V2 result computed from them. */
+        private val v2Mutex = Mutex()
+        private var v2Symbol: String? = null
+        private val v2Candles = ArrayList<M1Candle>()
+
+        @Volatile
+        private var v2Study: Pair<String, StrongLevelV2Result>? = null
 
         private class ScanResult(
             val timeframe: Timeframe,
@@ -188,7 +200,9 @@ class StrongLevelCoordinator
             try {
                 val view = base ?: controllerMutex.withLock { controller.view(symbol) }
                 val scan = chartScan?.takeIf { it.timeframe == scanTimeframe() }?.scan
-                _state.value = StrongLevelChartScanner.merge(view, scan).copy(
+                val study = v2Study?.takeIf { it.first == symbol }?.second
+                val scanV2 = scan?.takeIf { it.symbol == symbol }?.v2
+                _state.value = StrongLevelV2.attach(StrongLevelChartScanner.merge(view, scan), study, scanV2).copy(
                     historyLoading = symbol in loading,
                     historyError = historyErrors[symbol],
                 )
@@ -267,9 +281,12 @@ class StrongLevelCoordinator
             val done = currentScan(key, timeframe)
             if (done == null || done.firstMs != first || done.lastMs != last) {
                 val previous = storage.loadScan(key, timeframe)
-                val scan = StrongLevelChartScanner.scan(key, timeframe.minutes, closed.map { it.toRaw() }, previous)
+                val previousV2 = storage.loadV2(key, timeframe)
+                val scan = StrongLevelChartScanner
+                    .scan(key, timeframe.minutes, closed.map { it.toRaw() }, previous, previousV2)
                     ?: return false
                 if (scan.history != previous) storage.saveScan(key, timeframe, scan.history)
+                storage.saveV2(key, timeframe, previousV2, scan.v2)
                 // Never publish a scan for a chart that has moved on.
                 if (key != activeSymbol || timeframe != scanTimeframe()) return true
                 chartScan = ScanResult(timeframe, scan, first, last)
@@ -280,12 +297,45 @@ class StrongLevelCoordinator
             return closed.size >= SCAN_MIN_CANDLES && upToDate
         }
 
+        /**
+         * Runs V2 on the M1 study's candles and recorded V1 signals. [reset]
+         * replaces the candles (history load); otherwise [fresh] is appended.
+         * V2 is display only, so a failure never affects V1 or its alerts.
+         */
+        private suspend fun updateV2(key: String, fresh: List<RawM1Candle>, reset: Boolean) {
+            try {
+                v2Mutex.withLock {
+                    if (key != activeSymbol || (!reset && v2Symbol != key)) return
+                    val valid = StrongLevelCandleAdapter
+                        .adapt(key, fresh, BrokerOffset.Fixed(0), sourceClockIsUtc = true).candles
+                    if (reset) v2Candles.clear()
+                    v2Symbol = key
+                    val last = v2Candles.lastOrNull()?.timeUtcMs ?: Long.MIN_VALUE
+                    v2Candles += valid.filter { it.timeUtcMs > last }
+                    val oldest = (v2Candles.lastOrNull()?.timeUtcMs ?: return) - TRIM_HISTORY_MS
+                    // Trim a day at a time, not on every candle.
+                    if (v2Candles.first().timeUtcMs < oldest - DAY_MS) v2Candles.removeAll { it.timeUtcMs < oldest }
+                    val view = controllerMutex.withLock { controller.view(key) }
+                    if (view.insufficientData) return
+                    val previous = storage.loadV2(key, null)
+                    val next = StrongLevelV2.analyse(1, v2Candles, view.signals, previous)
+                    storage.saveV2(key, null, previous, next)
+                    v2Study = key to next
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Keep the last V2 result; the next candle retries.
+            }
+        }
+
         private suspend fun loadHistory(key: String, generation: Long) {
             loading.add(key)
             historyErrors.remove(key)
             lastLoadAttemptMs[key] = System.currentTimeMillis()
             // Show the restored snapshot while the network history loads.
             controllerMutex.withLock { runCatching { controller.firstHistoryTimeUtcMs(key) } }
+            if (v2Study?.first != key) v2Study = key to storage.loadV2(key, null)
             publish(key)
             try {
                 val history = buildHistory(key)
@@ -301,6 +351,7 @@ class StrongLevelCoordinator
                         )
                     }
                     lastSeen[key] = history.last().timeMs
+                    updateV2(key, history, reset = true)
                 } else {
                     val hasSnapshot = controllerMutex.withLock { controller.lastHistoryTimeUtcMs(key) != null }
                     if (!hasSnapshot) {
@@ -521,7 +572,10 @@ class StrongLevelCoordinator
                 val backoff = if (fed) CATCH_UP_INTERVAL_MS else (catchUpBackoffMs[key] ?: CATCH_UP_INTERVAL_MS)
                 nextCatchUpAtMs[key] = now + backoff
                 catchUpBackoffMs[key] = if (fed) CATCH_UP_INTERVAL_MS else minOf(backoff * 2, CATCH_UP_MAX_INTERVAL_MS)
-                if (fed) publish(key)
+                if (fed) {
+                    updateV2(key, closedCandles(candles, now).sortedBy { it.timestamp }.map { it.toRaw() }, reset = false)
+                    publish(key)
+                }
             } finally {
                 catchUpInFlight.remove(key)
             }
@@ -561,7 +615,10 @@ class StrongLevelCoordinator
                                     fed = true
                                 }
                             }
-                            if (fed && key == activeSymbol) publish(key)
+                            if (fed && key == activeSymbol) {
+                                updateV2(key, closed.map { it.toRaw() }, reset = false)
+                                publish(key)
+                            }
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (_: Exception) {
@@ -641,6 +698,7 @@ class StrongLevelCoordinator
             const val FULL_HISTORY_MS = 75L * 24L * 60L * 60L * 1000L
             const val TRIM_HISTORY_MS = 76L * 24L * 60L * 60L * 1000L
             const val MINUTE_MS = 60_000L
+            const val DAY_MS = 24L * 60L * 60L * 1000L
             const val TICKER_INTERVAL_MS = 10_000L
             const val CATCH_UP_INTERVAL_MS = 20_000L
             const val CATCH_UP_MAX_INTERVAL_MS = 4 * 60_000L
