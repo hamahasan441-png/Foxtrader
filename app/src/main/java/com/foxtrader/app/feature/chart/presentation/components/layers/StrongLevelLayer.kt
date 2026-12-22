@@ -68,7 +68,8 @@ private class EdgeItem(val text: String, val color: Color, val distance: Double,
  * - D1 / H4 level lines: thin solid when active, thick dashed when armed, with
  *   a price tag at the right edge.
  * - Fresh POI zones: translucent boxes from their activation bar.
- * - OK signals: BUY/SELL arrow at entry, entry/SL/TP lines to the exit (or the
+ * - OK signals, old and new: BUY/SELL arrow at entry (hollow when found on
+ *   chart candles), risk and reward boxes, entry/SL/TP lines to the exit (or the
  *   right edge while open) and the outcome with its gross R. The open trade
  *   gets right-edge tags with its prices and live R.
  * - Skipped signals: grey dot with the reason (POI, BLACKOUT, OPEN TRADE).
@@ -91,9 +92,9 @@ internal fun DrawScope.drawStrongLevelOverlay(
 ) {
     if (candles.isEmpty() || !state.supportedSymbol || !settings.enabled) return
     if (!cw.isFinite() || cw <= 0f || !ch.isFinite() || ch <= 0f) return
-    // Without enough history the engine does not run: no levels or zones, but the
-    // recorded signal history stays on the chart.
-    val studyReady = !state.insufficientData
+    // Levels and zones come from the M1 study, or from the chart-candle scan until
+    // that is ready. The recorded signal history is always drawn.
+    val studyReady = state.analysisReady
     val hi = viewport.priceHigh
     val lo = viewport.priceLow
     val range = hi - lo
@@ -213,10 +214,11 @@ internal fun DrawScope.drawStrongLevelOverlay(
             val idx = indexAtOrBefore(s.timeUtcMs)
             if (idx < 0) continue
             val x = viewport.xForIndex(idx.toFloat(), cw)
-            if (!x.isFinite() || x < -1f || x > cw) continue
             val yEntry = viewport.yForPrice(s.entry, ch)
-            if (!yEntry.isFinite() || yEntry < 0f || yEntry > ch) continue
+            if (!x.isFinite() || x > cw || !yEntry.isFinite()) continue
+            val entryInView = x >= -1f && yEntry in 0f..ch
             if (s.status != SignalStatus.OK) {
+                if (!entryInView) continue
                 drawCircle(color = SlSkippedColor.copy(alpha = 0.9f), radius = 2.6f * scale, center = Offset(x, yEntry))
                 labels += OverlayLabel(
                     text = StrongLevelFormat.skipTag(s.status),
@@ -230,21 +232,41 @@ internal fun DrawScope.drawStrongLevelOverlay(
             val color = if (s.side == SignalSide.BUY) SlBuyColor else SlSellColor
             val ySl = viewport.yForPrice(s.sl, ch)
             val yTp = viewport.yForPrice(s.tp, ch)
-            // Entry/SL/TP run to the exit for a closed trade, to the right edge only while open.
-            // x is already inside -1..cw, so the coerceIn range is never inverted.
+            if (!ySl.isFinite() || !yTp.isFinite()) continue
+            // A trade stays drawn while any part of it is on screen, even when its
+            // entry bar or entry price has scrolled out of view. It runs to the exit
+            // when closed and to the right edge while open.
             val exitTime = s.exitTimeUtcMs?.takeIf { it < horizon }
-            val xEnd = exitTime
-                ?.let { indexAtOrBefore(it) }
-                ?.takeIf { it >= 0 }
-                ?.let { viewport.xForIndex(it.toFloat(), cw).coerceIn(x.coerceAtLeast(0f), cw) }
-                ?: cw
+            val xExit = exitTime?.let { viewport.xForIndex(indexAtOrBefore(it).toFloat(), cw) } ?: cw
+            if (!xExit.isFinite() || xExit < 0f) continue
+            val xStart = x.coerceAtLeast(0f)
+            val xEnd = maxOf(xExit, x + 2f * scale).coerceIn(xStart, cw)
+
+            fun tradeBox(yFar: Float, boxColor: Color) {
+                val top = minOf(yEntry, yFar).coerceIn(0f, ch)
+                val bottom = maxOf(yEntry, yFar).coerceIn(0f, ch)
+                if (bottom - top < 1f || xEnd - xStart < 1f) return
+                drawRect(boxColor.copy(alpha = 0.10f), Offset(xStart, top), Size(xEnd - xStart, bottom - top))
+            }
+            tradeBox(yTp, SlBuyColor)
+            tradeBox(ySl, SlSellColor)
             if (yTp in 0f..ch) {
-                drawLine(SlBuyColor.copy(alpha = 0.5f), Offset(x, yTp), Offset(xEnd, yTp), strokeWidth = 1f * scale)
+                drawLine(SlBuyColor.copy(alpha = 0.5f), Offset(xStart, yTp), Offset(xEnd, yTp), strokeWidth = 1f * scale)
             }
             if (ySl in 0f..ch) {
-                drawLine(SlSellColor.copy(alpha = 0.5f), Offset(x, ySl), Offset(xEnd, ySl), strokeWidth = 1f * scale)
+                drawLine(SlSellColor.copy(alpha = 0.5f), Offset(xStart, ySl), Offset(xEnd, ySl), strokeWidth = 1f * scale)
             }
-            drawLine(color.copy(alpha = 0.8f), Offset(x, yEntry), Offset(xEnd, yEntry), strokeWidth = 1.2f * scale)
+            if (yEntry in 0f..ch) {
+                drawLine(color.copy(alpha = 0.8f), Offset(xStart, yEntry), Offset(xEnd, yEntry), strokeWidth = 1.2f * scale)
+                // The broken level, from its pivot to the touch that opened the trade.
+                val xPivot = xAtOrClamp(s.pivotTimeUtcMs)
+                if (xStart - xPivot > 2f) {
+                    val levelColor = if (s.source == LevelSource.D1) SlD1Color else SlH4Color
+                    drawLine(levelColor.copy(alpha = 0.45f), Offset(xPivot, yEntry), Offset(xStart, yEntry), strokeWidth = 1f * scale)
+                }
+            }
+            if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
+            if (!entryInView) continue
 
             val a = 6.5f * scale
             val path = Path()
@@ -258,7 +280,8 @@ internal fun DrawScope.drawStrongLevelOverlay(
                 path.lineTo(x + a, yEntry - a * 0.75f)
             }
             path.close()
-            drawPath(path, color)
+            // Hollow arrow: found on chart candles, not confirmed on M1.
+            if (s.barMinutes > 1) drawPath(path, color, style = Stroke(width = 1.5f * scale)) else drawPath(path, color)
             labels += OverlayLabel(
                 text = s.side.label + if (s.late) " LATE" else "",
                 x = x,
@@ -271,7 +294,6 @@ internal fun DrawScope.drawStrongLevelOverlay(
                 priority = PRIORITY_SIGNAL,
                 centered = true,
             )
-            if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
         }
     }
 
@@ -336,7 +358,9 @@ private fun DrawScope.drawOutcome(
     val exitPrice = signal.exitPrice ?: return null
     val reason = signal.exitReason ?: return null
     val idx = indexAtOrBefore(exitTime)
-    val x = if (idx >= 0) viewport.xForIndex(idx.toFloat(), cw).coerceIn(0f, cw) else cw
+    if (idx < 0) return null
+    val x = viewport.xForIndex(idx.toFloat(), cw)
+    if (!x.isFinite() || x < 0f || x > cw) return null
     val y = viewport.yForPrice(exitPrice, ch)
     if (!y.isFinite() || y < 0f || y > ch) return null
     val color = outcomeColor(reason)

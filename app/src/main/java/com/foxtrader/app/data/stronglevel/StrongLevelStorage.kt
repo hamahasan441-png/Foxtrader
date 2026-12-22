@@ -2,12 +2,14 @@ package com.foxtrader.app.data.stronglevel
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.foxtrader.app.domain.model.Timeframe
 import com.foxtrader.app.domain.usecase.preferences.AppPreferences
 import com.foxtrader.app.domain.usecase.stronglevel.ExitReason
 import com.foxtrader.app.domain.usecase.stronglevel.LevelSource
 import com.foxtrader.app.domain.usecase.stronglevel.RawM1Candle
 import com.foxtrader.app.domain.usecase.stronglevel.SignalSide
 import com.foxtrader.app.domain.usecase.stronglevel.SignalStatus
+import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelScanHistory
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignal
 import com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSignalHistory
@@ -191,6 +193,38 @@ class StrongLevelStorage
                 tmp.writeText(map.values.joinToString("\n") { encode(it) })
                 if (!tmp.renameTo(file)) {
                     file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
+        }
+
+        // Timeframe labels differ only by case (1m / 1M), so files use the enum name.
+        private fun scanFile(symbol: String, timeframe: Timeframe): File =
+            File(dir, "scan_${symbol.uppercase()}_${timeframe.name}_${providerTag()}.txt")
+
+        /** Trades recorded by earlier chart scans on [timeframe], or null when there are none. */
+        fun loadScan(symbol: String, timeframe: Timeframe): StrongLevelScanHistory? {
+            val file = scanFile(symbol, timeframe)
+            if (!file.isFile) return null
+            return runCatching {
+                val lines = file.readLines()
+                val (from, until) = lines.first().split("|").map { it.toLong() }
+                StrongLevelScanHistory(
+                    signals = lines.drop(1).mapNotNull { decode(it)?.copy(barMinutes = timeframe.minutes) },
+                    coveredFromUtcMs = from,
+                    coveredUntilUtcMs = until,
+                )
+            }.getOrNull()
+        }
+
+        fun saveScan(symbol: String, timeframe: Timeframe, history: StrongLevelScanHistory) {
+            val file = scanFile(symbol, timeframe)
+            val tmp = File(dir, "${file.name}.tmp")
+            runCatching {
+                val header = "${history.coveredFromUtcMs}|${history.coveredUntilUtcMs}"
+                tmp.writeText((listOf(header) + history.signals.map { encode(it) }).joinToString("\n"))
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
                     tmp.delete()
                 }
             }

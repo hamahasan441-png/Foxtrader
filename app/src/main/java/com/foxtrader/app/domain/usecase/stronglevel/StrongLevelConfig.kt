@@ -36,10 +36,26 @@ data class StrongLevelConfig(
     val minHistoryDays: Int = 15,
     /** Feed is STALE after this many minutes without a new candle while the market is open. */
     val staleAfterMinutes: Int = 3,
+    /** Length of the candles fed to the engine: 1 for the M1 study, more for a chart-candle scan. */
+    val barMinutes: Int = 1,
 ) : Serializable {
-    /** No new entries 20:30 to 23:29 UTC. */
+    /** A snapshot written before [barMinutes] existed restores it as 0, which means M1. */
+    private val safeBarMinutes: Int get() = maxOf(barMinutes, 1)
+
+    /**
+     * Converts the ATR of the smallest timeframe the engine can build into M15
+     * ATR units. Candles longer than M15 have a larger ATR; range grows with
+     * about the square root of time, so stops and targets keep their M15 size.
+     */
+    val unitAtrScale: Double
+        get() = if (safeBarMinutes > 15) kotlin.math.sqrt(15.0 / safeBarMinutes) else 1.0
+
+    /** A zone can only be detected on a timeframe at least as long as the candles fed. */
+    fun canBuild(timeframe: PoiTimeframe): Boolean = timeframe.minutes >= safeBarMinutes
+
+    /** No new entries 20:30 to 23:29 UTC. A longer candle is blocked when any part of it overlaps. */
     fun isBlackout(minuteOfDayUtc: Int): Boolean =
-        minuteOfDayUtc >= blackoutFromMinuteUtc && minuteOfDayUtc < blackoutToMinuteUtc
+        minuteOfDayUtc + safeBarMinutes > blackoutFromMinuteUtc && minuteOfDayUtc < blackoutToMinuteUtc
 
     fun poiLifeM1Bars(timeframe: PoiTimeframe): Int = when (timeframe) {
         PoiTimeframe.M15 -> poiLifeM1BarsM15
@@ -53,6 +69,20 @@ data class StrongLevelConfig(
         /** Read-only strategy parameters shown in the settings screen. */
         val STRATEGY_DEFAULTS: StrongLevelConfig = StrongLevelConfig()
         const val REWARD_RISK: Double = 3.0
+
+        /** The same rules for candles of [barMinutes] minutes: only counts of M1 bars are converted. */
+        fun forBars(barMinutes: Int): StrongLevelConfig {
+            require(barMinutes in 1..60) { "Scan candles must be 1 to 60 minutes long" }
+            val d = STRATEGY_DEFAULTS
+            fun bars(m1Bars: Int) = (m1Bars + barMinutes - 1) / barMinutes
+            return d.copy(
+                barMinutes = barMinutes,
+                minDayBars = bars(d.minDayBars),
+                poiLifeM1BarsM15 = bars(d.poiLifeM1BarsM15),
+                poiLifeM1BarsH1 = bars(d.poiLifeM1BarsH1),
+                poiLifeM1BarsH4 = bars(d.poiLifeM1BarsH4),
+            )
+        }
     }
 }
 

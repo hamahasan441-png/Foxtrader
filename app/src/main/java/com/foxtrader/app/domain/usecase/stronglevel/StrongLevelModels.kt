@@ -102,6 +102,8 @@ data class StrongLevelSignal(
     val rGross: Double? = null,
     /** True for a signal found by catch-up processing after a disconnect or restart. */
     val late: Boolean = false,
+    /** Length of the candles this signal was found on: 1 = M1 study, more = chart-candle scan. */
+    val barMinutes: Int = 1,
 ) {
     /** Deduplication key: symbol + touch minute + side. */
     val dedupeKey: String get() = "$symbol|$timeUtcMs|${side.name}"

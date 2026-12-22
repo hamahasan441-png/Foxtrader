@@ -138,8 +138,8 @@ fun ChartScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strongLevelState by strongLevelViewModel.state.collectAsStateWithLifecycle()
     val strongLevelSettings by strongLevelViewModel.settings.collectAsStateWithLifecycle()
-    LaunchedEffect(state.symbol, state.indicators.strongLevel) {
-        if (state.indicators.strongLevel) strongLevelViewModel.load(state.symbol)
+    LaunchedEffect(state.symbol, state.timeframe, state.indicators.strongLevel) {
+        if (state.indicators.strongLevel) strongLevelViewModel.load(state.symbol, state.timeframe)
     }
     // Right after a symbol change the indicator still holds the previous symbol's
     // levels and signals; never draw those on the new chart.

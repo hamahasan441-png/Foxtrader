@@ -89,7 +89,19 @@ data class StrongLevelViewState(
     val historyError: String? = null,
     /** Close of the newest closed M1 candle when available. */
     val lastPrice: Double? = null,
-)
+    /** First M1 candle held by the study, or null while it has not run. */
+    val historyFromUtcMs: Long? = null,
+    /** Chart candles analysed by the chart scan (up to 5,000), 0 before the first scan. */
+    val scanCandles: Int = 0,
+    /** Length of the scanned candles in minutes. */
+    val scanBarMinutes: Int = 0,
+) {
+    /** The M1 study is not ready, so levels, zones and signals come from the chart scan. */
+    val usingChartScan: Boolean get() = insufficientData && scanCandles > 0
+
+    /** There are levels and zones to draw, from the M1 study or from the chart scan. */
+    val analysisReady: Boolean get() = !insufficientData || scanCandles > 0
+}
 
 /**
  * Coordinates history load, incremental live updates, catch-up after a
@@ -347,6 +359,7 @@ class StrongLevelController(
             openSignal = openSignal,
             currentAtr = engine?.currentAtr ?: Double.NaN,
             lastPrice = engine?.lastClose?.takeIf { it.isFinite() },
+            historyFromUtcMs = engine?.firstCandleTimeUtcMs,
         )
     }
 
