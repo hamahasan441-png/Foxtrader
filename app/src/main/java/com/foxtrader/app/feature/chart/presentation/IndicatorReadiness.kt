@@ -144,6 +144,12 @@ enum class ChartStudyId(
         requiresTimeAxis = true,
         contextHint = "Real M1 history (15+ days). Experimental, signals only",
     ),
+    HIGH_WIN(
+        "High Win",
+        0,
+        requiresTimeAxis = true,
+        contextHint = "Any symbol and timeframe. Loads its own M5, M1 and D1 candles. Experimental, signals only",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }

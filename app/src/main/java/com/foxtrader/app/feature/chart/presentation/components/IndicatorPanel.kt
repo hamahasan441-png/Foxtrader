@@ -161,6 +161,9 @@ fun IndicatorPanel(
                         StudyItem("Strong Level Breakout + POI", ChartStudyId.STRONG_LEVEL, toggles.strongLevel) { t ->
                             t.copy(strongLevel = !t.strongLevel)
                         },
+                        StudyItem("High Win (Half / Wide / Dip)", ChartStudyId.HIGH_WIN, toggles.highWin) { t ->
+                            t.copy(highWin = !t.highWin)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )

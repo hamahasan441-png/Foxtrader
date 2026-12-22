@@ -100,6 +100,8 @@ import com.foxtrader.app.feature.chart.presentation.components.MultiChartToolbar
 import com.foxtrader.app.feature.chart.presentation.components.ChartPaneStack
 import com.foxtrader.app.feature.chart.presentation.components.ReplayControlBar
 import com.foxtrader.app.feature.chart.presentation.components.StrongLevelChartPanel
+import com.foxtrader.app.feature.chart.presentation.components.HighWinChartPanel
+import com.foxtrader.app.feature.highwin.presentation.HighWinViewModel
 import com.foxtrader.app.feature.calculator.presentation.PositionCalculatorSheet
 import com.foxtrader.app.feature.chart.presentation.components.SymbolPickerDialog
 import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelViewModel
@@ -134,6 +136,7 @@ fun ChartScreen(
     onToggleImmersive: () -> Unit = {},
     viewModel: ChartViewModel = hiltViewModel(),
     strongLevelViewModel: StrongLevelViewModel = hiltViewModel(),
+    highWinViewModel: HighWinViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strongLevelState by strongLevelViewModel.state.collectAsStateWithLifecycle()
@@ -144,6 +147,15 @@ fun ChartScreen(
     // Right after a symbol change the indicator still holds the previous symbol's
     // levels and signals; never draw those on the new chart.
     val strongLevelForChart = strongLevelState.takeIf { it.symbol.equals(state.symbol, ignoreCase = true) }
+    val highWinState by highWinViewModel.state.collectAsStateWithLifecycle()
+    val highWinSettings by highWinViewModel.settings.collectAsStateWithLifecycle()
+    LaunchedEffect(state.symbol, state.indicators.highWin) {
+        if (state.indicators.highWin) highWinViewModel.start(state.symbol) else highWinViewModel.stop()
+    }
+    val highWinForChart = highWinState.takeIf { it.symbol == state.symbol }
+    val highWinTrades = remember(highWinForChart, highWinSettings.modes) {
+        highWinForChart?.trades(highWinSettings.modes).orEmpty()
+    }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -482,6 +494,7 @@ fun ChartScreen(
                             nascentKeyLevels = state.nascentKeyLevels,
                             strongLevelState = strongLevelForChart,
                             strongLevelSettings = strongLevelSettings,
+                            highWinTrades = highWinTrades,
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
                             autoFibLevels = state.autoFibLevels,
@@ -532,25 +545,37 @@ fun ChartScreen(
                                     .padding(top = 8.dp, end = 70.dp),
                             )
                         }
-                        // Strong Level: the analysis is drawn on the candles; this card holds
-                        // its status, signal, alert switch and settings inside the chart.
-                        if (state.indicators.strongLevel) {
-                            StrongLevelChartPanel(
-                                symbol = state.symbol,
-                                state = strongLevelForChart,
-                                settings = strongLevelSettings,
-                                livePrice = state.lastPrice,
-                                onUpdateSettings = strongLevelViewModel::updateSettings,
-                                onToggleSymbol = strongLevelViewModel::toggleSymbol,
-                                onRemove = { viewModel.updateIndicators { it.copy(strongLevel = false) } },
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(
-                                        start = 8.dp,
-                                        bottom = ChartDimens.timeAxisHeight + 8.dp,
-                                        end = 120.dp,
-                                    ),
-                            )
+                        // Strong Level and High Win draw their analysis on the candles; these cards
+                        // hold the status, results and settings inside the chart.
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 8.dp, top = 40.dp, bottom = ChartDimens.timeAxisHeight + 8.dp, end = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (state.indicators.strongLevel) {
+                                StrongLevelChartPanel(
+                                    symbol = state.symbol,
+                                    state = strongLevelForChart,
+                                    settings = strongLevelSettings,
+                                    livePrice = state.lastPrice,
+                                    onUpdateSettings = strongLevelViewModel::updateSettings,
+                                    onToggleSymbol = strongLevelViewModel::toggleSymbol,
+                                    onRemove = { viewModel.updateIndicators { it.copy(strongLevel = false) } },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (state.indicators.highWin) {
+                                HighWinChartPanel(
+                                    symbol = state.symbol,
+                                    state = highWinForChart,
+                                    settings = highWinSettings,
+                                    livePrice = state.lastPrice,
+                                    onUpdateSettings = highWinViewModel::updateSettings,
+                                    onRemove = { viewModel.updateIndicators { it.copy(highWin = false) } },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                         }
                         if (!replayState.isActive) {
                             ChartBacktestSummaryOverlay(
