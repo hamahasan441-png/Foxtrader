@@ -404,7 +404,7 @@ private fun InfoText(state: StrongLevelViewState?) {
         )
         Text(StrongLevelV2.INFO, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         if (state?.weakerEvidence == true) {
-            Line("EURUSD is offered with weaker evidence than XAUUSD. V2 was not tested on EURUSD.", colors.bearishText)
+            Line("EURUSD is offered with weaker evidence than XAUUSD. V2, LiT and Scalp were not tested on EURUSD.", colors.bearishText)
         }
     }
 }
@@ -435,6 +435,7 @@ private fun SettingsSection(
         SettingSwitch("Show levels", settings.overlayLevels) { onUpdate { s -> s.copy(overlayLevels = it) } }
         SettingSwitch("Show fresh POI zones", settings.overlayPois) { onUpdate { s -> s.copy(overlayPois = it) } }
         SettingSwitch("Show V2 and LiT trades (no alerts)", settings.overlayV2) { onUpdate { s -> s.copy(overlayV2 = it) } }
+        SettingSwitch("Show Scalp trades (no alerts)", settings.overlayScalp) { onUpdate { s -> s.copy(overlayScalp = it) } }
         SettingSwitch("Show V1 signals", settings.overlaySignals) { onUpdate { s -> s.copy(overlaySignals = it) } }
         Line("Strategy parameters (read-only)", colors.textSecondary)
         Text(
@@ -505,7 +506,7 @@ private fun scanText(state: StrongLevelViewState): String {
 /** "V2 42 trades · 45% won · +12.30R" for each strategy shown that has a closed trade. */
 private fun tradeStatsText(state: StrongLevelViewState, settings: StrongLevelSettings): List<String> {
     val all = (if (settings.overlaySignals) state.signals else emptyList()) +
-        if (settings.overlayV2) state.v2Signals else emptyList()
+        settings.visibleV2(state)
     return StrongLevelStrategy.entries.mapNotNull { s -> statsLine(s, all.filter { it.strategy == s }) }
 }
 

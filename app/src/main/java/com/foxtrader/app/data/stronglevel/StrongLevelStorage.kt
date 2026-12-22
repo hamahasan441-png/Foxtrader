@@ -222,6 +222,7 @@ class StrongLevelStorage
             return StrongLevelV2Result(
                 trend = readRecords(v2File(symbol, source, StrongLevelStrategy.V2_TREND), minutes),
                 lit = readRecords(v2File(symbol, source, StrongLevelStrategy.V2_LIT), minutes),
+                scalp = readRecords(v2File(symbol, source, StrongLevelStrategy.V2_SCALP), minutes),
             )
         }
 
@@ -231,6 +232,8 @@ class StrongLevelStorage
                 ?.let { writeRecords(v2File(symbol, source, StrongLevelStrategy.V2_TREND), it) }
             next.lit?.takeIf { it != previous.lit }
                 ?.let { writeRecords(v2File(symbol, source, StrongLevelStrategy.V2_LIT), it) }
+            next.scalp?.takeIf { it != previous.scalp }
+                ?.let { writeRecords(v2File(symbol, source, StrongLevelStrategy.V2_SCALP), it) }
         }
 
         private fun readRecords(file: File, barMinutes: Int): StrongLevelScanHistory? {
@@ -341,6 +344,7 @@ class StrongLevelSettingsStore
                 .putBoolean(KEY_OVERLAY_POIS, next.overlayPois)
                 .putBoolean(KEY_OVERLAY_SIGNALS, next.overlaySignals)
                 .putBoolean(KEY_OVERLAY_V2, next.overlayV2)
+                .putBoolean(KEY_OVERLAY_SCALP, next.overlayScalp)
                 .apply()
         }
 
@@ -361,6 +365,7 @@ class StrongLevelSettingsStore
                 overlayPois = prefs.getBoolean(KEY_OVERLAY_POIS, true),
                 overlaySignals = prefs.getBoolean(KEY_OVERLAY_SIGNALS, true),
                 overlayV2 = prefs.getBoolean(KEY_OVERLAY_V2, true),
+                overlayScalp = prefs.getBoolean(KEY_OVERLAY_SCALP, true),
             )
         }
 
@@ -374,5 +379,6 @@ class StrongLevelSettingsStore
             const val KEY_OVERLAY_POIS = "overlay_pois"
             const val KEY_OVERLAY_SIGNALS = "overlay_signals"
             const val KEY_OVERLAY_V2 = "overlay_v2"
+            const val KEY_OVERLAY_SCALP = "overlay_scalp"
         }
     }

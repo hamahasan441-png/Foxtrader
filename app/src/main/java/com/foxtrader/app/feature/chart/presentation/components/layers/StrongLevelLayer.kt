@@ -208,13 +208,17 @@ internal fun DrawScope.drawStrongLevelOverlay(
     }
 
     // ---- Signals: arrows, entry/SL/TP lines, outcome, skipped grey dots ----
-    val v2 = if (settings.overlayV2) state.v2Signals else emptyList()
+    val v2 = settings.visibleV2(state)
     val v1 = if (settings.overlaySignals) state.signals else emptyList()
     if (settings.overlayV2) drawSweeps(state, horizon, viewport, cw, ch, scale, ::indexAtOrBefore, labels)
     if (v1.isNotEmpty() || v2.isNotEmpty()) {
         // A V1 trade that V2 also takes is the same trade: draw it once, labelled V2.
         val shared = v2.filter { it.strategy == StrongLevelStrategy.V2_TREND }.mapTo(HashSet()) { it.timeUtcMs to it.side }
         val drawn = v1.filter { (it.timeUtcMs to it.side) !in shared } + v2
+        // Scalp often enters on the same touch: one arrow and one label then name both.
+        val (scalps, others) = drawn.filter { it.status == SignalStatus.OK }.partition { it.strategy == StrongLevelStrategy.V2_SCALP }
+        val scalpKeys = scalps.mapTo(HashSet()) { it.timeUtcMs to it.side }
+        val otherKeys = others.mapTo(HashSet()) { it.timeUtcMs to it.side }
         val v1Open = state.openSignal?.takeIf { it.exitReason == null }?.dedupeKey
         for (open in drawn) {
             val isOpen = if (open.strategy == StrongLevelStrategy.V1) open.dedupeKey == v1Open else open.isOpen
@@ -279,7 +283,9 @@ internal fun DrawScope.drawStrongLevelOverlay(
             }
             s.lit?.let { drawLitSteps(s, it, viewport, cw, ch, scale, ::indexAtOrBefore, labels) }
             if (exitTime != null) drawOutcome(s, viewport, cw, ch, scale, ::indexAtOrBefore)?.let { labels += it }
-            if (!entryInView) continue
+            val isScalp = s.strategy == StrongLevelStrategy.V2_SCALP
+            val key = s.timeUtcMs to s.side
+            if (!entryInView || (isScalp && key in otherKeys)) continue
 
             val a = 6.5f * scale
             val path = Path()
@@ -296,7 +302,8 @@ internal fun DrawScope.drawStrongLevelOverlay(
             // Hollow arrow: found on chart candles, not confirmed on M1.
             if (s.barMinutes > 1) drawPath(path, color, style = Stroke(width = 1.5f * scale)) else drawPath(path, color)
             labels += OverlayLabel(
-                text = s.side.label + strategySuffix(s) + if (s.late) " LATE" else "",
+                text = s.side.label + strategySuffix(s) +
+                    (if (!isScalp && key in scalpKeys) " + Scalp" else "") + if (s.late) " LATE" else "",
                 x = x,
                 baseline = if (s.side == SignalSide.BUY) {
                     yEntry + a + labelPaint.textSize + 1f * scale

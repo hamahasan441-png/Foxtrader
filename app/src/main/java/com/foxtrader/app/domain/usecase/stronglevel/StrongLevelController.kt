@@ -15,7 +15,14 @@ data class StrongLevelSettings(
     val overlaySignals: Boolean = true,
     /** Draw V2 and LiT trades and sweep marks. Display only: alerts always come from V1. */
     val overlayV2: Boolean = true,
-)
+    /** Draw Scalp trades. Display only, like V2. */
+    val overlayScalp: Boolean = true,
+) {
+    /** The V2, LiT and Scalp trades that the switches leave visible. */
+    fun visibleV2(state: StrongLevelViewState): List<StrongLevelSignal> = state.v2Signals.filter {
+        if (it.strategy == StrongLevelStrategy.V2_SCALP) overlayScalp else overlayV2
+    }
+}
 
 /** Persistence boundary for engine snapshots (Room/DataStore/file in the app, in-memory in tests). */
 interface StrongLevelSnapshotStore {
@@ -97,7 +104,7 @@ data class StrongLevelViewState(
     val scanCandles: Int = 0,
     /** Length of the scanned candles in minutes. */
     val scanBarMinutes: Int = 0,
-    /** V2 and LiT trades. Kept apart from [signals], which are V1 and drive the alerts. */
+    /** V2, LiT and Scalp trades. Kept apart from [signals], which are V1 and drive the alerts. */
     val v2Signals: List<StrongLevelSignal> = emptyList(),
     val sweeps: List<StrongLevelSweep> = emptyList(),
 ) {
