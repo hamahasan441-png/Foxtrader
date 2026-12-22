@@ -60,6 +60,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawAutoFi
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawBollinger
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawCandleLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawCrosshairLayer
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawHighWinOverlay
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSyncedCrosshairLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawGridLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawRsiReversalDebugPoints
@@ -170,6 +171,7 @@ fun CandleChart(
     nascentKeyLevels: List<com.foxtrader.app.domain.usecase.nascent.model.ExternalKeyLevel> = emptyList(),
     strongLevelState: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState? = null,
     strongLevelSettings: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings? = null,
+    highWinTrades: List<com.foxtrader.app.domain.usecase.highwin.HighWinTrade> = emptyList(),
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -769,6 +771,13 @@ fun CandleChart(
         // ====================================================================
         clipRect(right = cw, bottom = ch) {
             drawCandleLayer(candles, viewport, cw, ch)
+        }
+
+        // Over the candles, so that entry and result labels stay readable.
+        if (indicators.highWin && highWinTrades.isNotEmpty() && quality.structureAnnotations) {
+            clipRect(right = cw, bottom = ch) {
+                drawHighWinOverlay(highWinTrades, candles, viewport, cw, ch, amdLabelPaint)
+            }
         }
 
         // ====================================================================

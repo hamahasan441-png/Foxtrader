@@ -450,7 +450,7 @@ private fun SettingsSection(
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = FoxTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
@@ -459,7 +459,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun Line(text: String, color: Color, bold: Boolean = false) {
+internal fun Line(text: String, color: Color, bold: Boolean = false) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
@@ -469,7 +469,7 @@ private fun Line(text: String, color: Color, bold: Boolean = false) {
 }
 
 @Composable
-private fun ActionLine(text: String, action: String, onClick: () -> Unit) {
+internal fun ActionLine(text: String, action: String, onClick: () -> Unit) {
     val colors = FoxTheme.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -491,7 +491,7 @@ private fun ActionLine(text: String, action: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodySmall)
         Switch(checked = checked, onCheckedChange = onChange)

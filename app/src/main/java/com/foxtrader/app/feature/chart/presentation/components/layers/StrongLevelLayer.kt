@@ -31,26 +31,26 @@ import com.foxtrader.app.feature.stronglevel.presentation.StrongLevelFormat
 
 private val SlD1Color = Color(0xFFD4A84E)
 private val SlH4Color = Color(0xFF7FA6D9)
-private val SlBuyColor = Color(0xFF3FBF8F)
-private val SlSellColor = Color(0xFFE0655A)
-private val SlSkippedColor = Color(0xFF8A8F98)
-private val SlTimeColor = Color(0xFFB0B6C0)
+internal val SlBuyColor = Color(0xFF3FBF8F)
+internal val SlSellColor = Color(0xFFE0655A)
+internal val SlSkippedColor = Color(0xFF8A8F98)
+internal val SlTimeColor = Color(0xFFB0B6C0)
 private val SlIdmColor = Color(0xFFC792EA)
 private val SlTagBackground = Color(0xD9101317)
-private const val SL_LABEL_DP = 8.5f
+internal const val SL_LABEL_DP = 8.5f
 private const val MAX_EDGE_TAGS = 3
 
 /** Label priorities: lower draws first and wins a collision. */
-private const val PRIORITY_OPEN_TRADE = -2
-private const val PRIORITY_EDGE = -1
+internal const val PRIORITY_OPEN_TRADE = -2
+internal const val PRIORITY_EDGE = -1
 private const val PRIORITY_ARMED = 1
-private const val PRIORITY_SIGNAL = 2
-private const val PRIORITY_OUTCOME = 3
+internal const val PRIORITY_SIGNAL = 2
+internal const val PRIORITY_OUTCOME = 3
 private const val PRIORITY_LEVEL = 4
 private const val PRIORITY_ZONE = 5
 private const val PRIORITY_SKIPPED = 6
 
-private class OverlayLabel(
+internal class OverlayLabel(
     val text: String,
     val x: Float,
     val baseline: Float,
@@ -63,7 +63,7 @@ private class OverlayLabel(
 )
 
 /** Something worth knowing about that sits above or below the visible price range. */
-private class EdgeItem(val text: String, val color: Color, val distance: Double, val rank: Int)
+internal class EdgeItem(val text: String, val color: Color, val distance: Double, val rank: Int)
 
 /**
  * The whole Strong Level Breakout + POI analysis on the main price chart.
@@ -394,7 +394,7 @@ private fun DrawScope.drawSweeps(
 }
 
 /** Length of one chart bar: the smallest gap between the newest candles (weekend gaps are longer). */
-private fun barSpanMs(candles: List<Candle>): Long {
+internal fun barSpanMs(candles: List<Candle>): Long {
     var span = Long.MAX_VALUE
     for (i in (candles.size - 1) downTo maxOf(1, candles.size - 6)) {
         val d = candles[i].timestamp - candles[i - 1].timestamp
@@ -473,7 +473,7 @@ private fun outcomeColor(reason: ExitReason): Color = when (reason) {
     ExitReason.TIME -> SlTimeColor
 }
 
-private fun DrawScope.drawEdgeTags(
+internal fun DrawScope.drawEdgeTags(
     items: List<EdgeItem>,
     top: Boolean,
     cw: Float,
@@ -512,7 +512,7 @@ private fun DrawScope.drawEdgeTags(
 }
 
 /** Draws labels by priority; a label that would overlap one already drawn is skipped. */
-private fun DrawScope.drawLabels(labels: List<OverlayLabel>, cw: Float, ch: Float, scale: Float, paint: Paint) {
+internal fun DrawScope.drawLabels(labels: List<OverlayLabel>, cw: Float, ch: Float, scale: Float, paint: Paint) {
     val taken = ArrayList<RectF>()
     val fm = paint.fontMetrics
     val padX = 3f * scale
