@@ -79,7 +79,6 @@ class MultiTimeframeSeries private constructor(
             if (resampled.isEmpty()) return MultiTimeframeSeries(target, emptyList(), IntArray(0))
 
             val executionDuration = executionTimeframe.minutes.toLong() * MILLIS_PER_MINUTE
-            val targetDuration = target.minutes.toLong() * MILLIS_PER_MINUTE
 
             val kept = ArrayList<Candle>(resampled.size)
             val closed = ArrayList<Int>(resampled.size)
@@ -88,7 +87,7 @@ class MultiTimeframeSeries private constructor(
             // bucket's closing bar without rescanning the series per bucket.
             var cursor = 0
             for (bar in resampled) {
-                val bucketEnd = bar.timestamp + targetDuration
+                val bucketEnd = target.barCloseMillis(bar.timestamp)
                 while (cursor < execution.size &&
                     execution[cursor].timestamp + executionDuration < bucketEnd
                 ) {

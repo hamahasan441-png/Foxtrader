@@ -1107,6 +1107,7 @@ class ChartViewModel @Inject constructor(
             valueAreaLiquidityProfiles = valueAreaLiquidityAnalysis?.profiles.orEmpty().toPersistentList(),
             amdZones = amdAnalysisSignals.toPersistentList(),
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
+            liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
         )
         val frameSignals = signalComputer.computeSignals(
@@ -1560,6 +1561,7 @@ class ChartViewModel @Inject constructor(
             valueAreaLiquidityProfiles = valueAreaLiquidityAnalysis?.profiles.orEmpty().toPersistentList(),
             amdZones = amdAnalysisSignals.toPersistentList(),
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
+            liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
         )
     }
@@ -2281,6 +2283,9 @@ class ChartViewModel @Inject constructor(
         }
         if (current.smcVisualMode != updated.smcVisualMode) {
             appPreferences.setSmcVisualMode(updated.smcVisualMode)
+        }
+        if (current.settings.liquiditySweep != updated.settings.liquiditySweep) {
+            appPreferences.setLiquiditySweepConfig(updated.settings.liquiditySweep.toEngineConfig())
         }
         _uiState.value = _uiState.value.copy(
             indicators = updated,

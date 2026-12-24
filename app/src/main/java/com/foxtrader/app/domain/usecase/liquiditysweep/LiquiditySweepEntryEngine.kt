@@ -88,8 +88,7 @@ class LiquiditySweepEntryEngine {
     ): Geometry? {
         if (!entry.isFinite() || !sweep.extreme.isFinite()) return null
 
-        val buffer = abs(sweep.extreme) * config.stopBufferFraction
-        val stop = if (direction == Direction.BULLISH) sweep.extreme - buffer else sweep.extreme + buffer
+        val stop = stopFor(sweep, config)
 
         val risk = if (direction == Direction.BULLISH) entry - stop else stop - entry
         if (risk <= 0.0 || !risk.isFinite()) return null
@@ -113,6 +112,22 @@ class LiquiditySweepEntryEngine {
     }
 
     // ------------------------------------------------------------------
+
+    /** Just beyond the extreme the sweep reached. */
+    private fun stopFor(sweep: LiquiditySweep, config: LiquiditySweepConfig): Double {
+        val buffer = abs(sweep.extreme) * config.stopBufferFraction
+        return if (sweep.direction == Direction.BULLISH) sweep.extreme - buffer else sweep.extreme + buffer
+    }
+
+    /**
+     * Whether [candle] already traded at the stop this setup would use. The
+     * rejection has then failed, so the setup is over even if the same bar
+     * closes back on the right side.
+     */
+    private fun invalidates(candle: Candle, sweep: LiquiditySweep, config: LiquiditySweepConfig): Boolean {
+        val stop = stopFor(sweep, config)
+        return if (sweep.direction == Direction.BULLISH) candle.low <= stop else candle.high >= stop
+    }
 
     /**
      * The first bar that comes back toward the reclaimed level and closes on
@@ -140,6 +155,7 @@ class LiquiditySweepEntryEngine {
 
         for (i in (from + 1)..to) {
             val candle = candles[i]
+            if (invalidates(candle, sweep, config)) return null
             val reached = if (bullish) candle.low <= trigger else candle.high >= trigger
             if (!reached) continue
             val held = if (bullish) candle.close > level else candle.close < level
@@ -164,6 +180,7 @@ class LiquiditySweepEntryEngine {
         val right = config.ltfSwingRight
 
         for (i in (from + 1)..to) {
+            if (invalidates(candles[i], sweep, config)) return null
             // Only swings confirmed before this bar may be broken by it.
             val searchFrom = (sweep.sweepIndex - left).coerceAtLeast(left)
             var level: Double? = null

@@ -142,9 +142,63 @@ class LiquiditySweepEngineTest {
     @Test
     fun `one shelf is only swept once`() {
         val analysis = analyze(LiquiditySweepFixtures.m5Walk(3_000, seed = 1))
-        val shelves = analysis.sweeps.map { it.level.aboveMarket to it.level.price }
-        assertTrue("fixture must produce sweeps", shelves.isNotEmpty())
-        assertEquals("the same shelf was swept twice", shelves.size, shelves.distinct().size)
+        assertTrue("fixture must produce sweeps", analysis.sweeps.isNotEmpty())
+        val config = LiquiditySweepConfig()
+        analysis.sweeps.groupBy { it.level.aboveMarket to it.level.price }.values.forEach { same ->
+            same.zipWithNext { a, b ->
+                assertTrue("a shelf was swept again while it was still spent", b.reclaimIndex - a.reclaimIndex > config.maxLevelAgeBars)
+            }
+        }
+    }
+
+    @Test
+    fun `loading older history does not change settled signals`() {
+        val settle = 2 * LiquiditySweepConfig().maxLevelAgeBars
+        var compared = 0
+        (1..6).forEach { seed ->
+            val long = LiquiditySweepFixtures.m5Walk(7_000, seed = seed)
+            val short = long.takeLast(3_000)
+            val from = short[settle].timestamp
+            fun settled(candles: List<Candle>) = analyze(candles).signals
+                .filter { it.timestamp >= from }
+                .map { listOf(it.timestamp, it.direction, it.entry, it.stop, it.target) }
+
+            val expected = settled(short)
+            compared += expected.size
+            assertEquals("older history rewrote signals for seed $seed", expected, settled(long))
+        }
+        assertTrue("fixture must produce signals to compare", compared > 0)
+    }
+
+    @Test
+    fun `no signal follows a hit stop or aims at taken liquidity`() {
+        val candles = LiquiditySweepFixtures.m5Walk(6_000, seed = 1)
+        val analysis = analyze(candles)
+        assertTrue(analysis.signals.isNotEmpty())
+        var levelTargets = 0
+        analysis.signals.forEach { s ->
+            val bullish = s.direction == Direction.BULLISH
+            assertTrue(
+                "the stop was hit before the entry",
+                ((s.sweep.reclaimIndex + 1)..s.entryIndex).none {
+                    if (bullish) candles[it].low <= s.stop else candles[it].high >= s.stop
+                },
+            )
+            val targets = analysis.levels.filter {
+                it.aboveMarket == bullish && it.price == s.target && it.knownFromIndex <= s.entryIndex
+            }
+            if (targets.isEmpty()) return@forEach
+            levelTargets++
+            assertTrue(
+                "the target had already been traded through",
+                targets.any { level ->
+                    ((level.knownFromIndex + 1)..s.entryIndex).none {
+                        if (bullish) candles[it].high > level.price else candles[it].low < level.price
+                    }
+                },
+            )
+        }
+        assertTrue("fixture must aim at levels", levelTargets > 0)
     }
 
     @Test

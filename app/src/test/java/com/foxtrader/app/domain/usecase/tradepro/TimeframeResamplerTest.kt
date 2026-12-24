@@ -79,4 +79,21 @@ class TimeframeResamplerTest {
         assertEquals(110.0, d1[0].close, 0.0)
         assertEquals(84.0, d1[0].volume, 0.0) // 10+12+8+14+9+11+7+13
     }
+
+    @Test
+    fun `weeks open on Monday and months on the first`() {
+        val day = 24 * hourMillis
+        val saturday = 1_704_499_200_000L // 2024-01-06, two days before a Monday
+        val days = List(40) { Candle(saturday + it * day, 1.0, 2.0, 0.5, 1.5, 1.0) }
+
+        val monday = saturday + 2 * day
+        val weeks = TimeframeResampler.resample(days, Timeframe.W1)
+        assertEquals(listOf(monday - 7 * day, monday, monday + 7 * day), weeks.take(3).map { it.timestamp })
+        assertEquals(7.0, weeks[1].volume, 0.0)
+
+        val january = saturday - 5 * day
+        val february = january + 31 * day
+        assertEquals(listOf(january, february), TimeframeResampler.resample(days, Timeframe.MN).map { it.timestamp })
+        assertEquals(february, Timeframe.MN.barCloseMillis(saturday))
+    }
 }

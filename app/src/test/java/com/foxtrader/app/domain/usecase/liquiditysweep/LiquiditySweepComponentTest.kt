@@ -151,7 +151,8 @@ class LiquiditySweepComponentTest {
         val higher = MultiTimeframeSeries.from(execution, Timeframe.M5, Timeframe.H1)
         val mid = MultiTimeframeSeries.from(execution, Timeframe.M5, Timeframe.M15)
         val config = LiquiditySweepFixtures.testConfig()
-        val levels = levelEngine.levels(higher, mid, config)
+        val levels = levelEngine.activeAt(levelEngine.levels(higher, mid, config), 1_200, config)
+        assertTrue("the book must not be empty at this point", levels.isNotEmpty())
 
         levels.indices.forEach { i ->
             ((i + 1) until levels.size).forEach { j ->
@@ -235,6 +236,41 @@ class LiquiditySweepComponentTest {
         assertNull(
             sweepDetector.sweepAt(candles, 3, listOf(level), LiquiditySweepFixtures.testConfig()),
         )
+    }
+
+    @Test
+    fun `an accepted break stays rejected on the bars after it returns`() {
+        val level = sellSideLevel(1.1000)
+        val held = List(6) { LiquiditySweepFixtures.bar(it + 1, 1.0992, 1.0998, 1.0985, 1.0990) }
+        val candles = listOf(LiquiditySweepFixtures.bar(0, 1.1020, 1.1025, 1.1015, 1.1018)) + held + listOf(
+            LiquiditySweepFixtures.bar(7, 1.0990, 1.1010, 1.0988, 1.1005),
+            LiquiditySweepFixtures.bar(8, 1.1005, 1.1012, 1.1002, 1.1008),
+            LiquiditySweepFixtures.bar(9, 1.1008, 1.1015, 1.1004, 1.1010),
+        )
+        (7..9).forEach {
+            assertNull("bar $it", sweepDetector.sweepAt(candles, it, listOf(level), LiquiditySweepFixtures.testConfig()))
+        }
+    }
+
+    @Test
+    fun `a retest after the stop was hit is no entry`() {
+        val level = sellSideLevel(1.1000)
+        val before = listOf(
+            LiquiditySweepFixtures.bar(0, 1.1020, 1.1025, 1.1015, 1.1018),
+            LiquiditySweepFixtures.bar(1, 1.1018, 1.1020, 1.0990, 1.1010),
+        )
+        val config = LiquiditySweepFixtures.testConfig()
+        val sweep = requireNotNull(sweepDetector.sweepAt(before, 1, listOf(level), config))
+        val retest = LiquiditySweepFixtures.bar(2, 1.1010, 1.1012, 1.1001, 1.1008)
+
+        assertEquals(2, entryEngine.findEntry(before + retest, sweep, config)?.index)
+        assertNull(
+            "the same bar ran the stop first",
+            entryEngine.findEntry(before + retest.copy(low = 1.0980), sweep, config),
+        )
+        val through = LiquiditySweepFixtures.bar(2, 1.1010, 1.1012, 1.0980, 1.0995)
+        val later = LiquiditySweepFixtures.bar(3, 1.0995, 1.1010, 1.0994, 1.1006)
+        assertNull("an earlier bar ran the stop", entryEngine.findEntry(before + through + later, sweep, config))
     }
 
     @Test

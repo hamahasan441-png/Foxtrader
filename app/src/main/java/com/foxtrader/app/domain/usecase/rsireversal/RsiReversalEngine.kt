@@ -300,9 +300,8 @@ class RsiReversalEngine @Inject constructor() {
         val resampled = TimeframeResampler.resample(candles, contextTimeframe)
         if (resampled.isEmpty()) return emptyList()
         val entryDuration = entryTimeframe.minutes.toLong() * MILLIS_PER_MINUTE
-        val contextDuration = contextTimeframe.minutes.toLong() * MILLIS_PER_MINUTE
         val lastEntryClose = candles.last().timestamp + entryDuration
-        return resampled.filter { it.timestamp + contextDuration <= lastEntryClose }
+        return resampled.filter { contextTimeframe.barCloseMillis(it.timestamp) <= lastEntryClose }
     }
 
     /** Bars required before the engine can produce anything (§43). */

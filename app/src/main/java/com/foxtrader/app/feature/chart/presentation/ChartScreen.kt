@@ -502,6 +502,7 @@ fun ChartScreen(
                             valueAreaLiquidityProfiles = state.valueAreaLiquidityProfiles,
                             amdZones = state.amdZones,
                             nascentKeyLevels = state.nascentKeyLevels,
+                            liquiditySweepLevels = state.liquiditySweepLevels,
                             strongLevelState = strongLevelForChart,
                             strongLevelSettings = strongLevelSettings,
                             highWinTrades = highWinTrades,

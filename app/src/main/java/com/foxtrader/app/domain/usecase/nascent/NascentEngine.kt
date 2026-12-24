@@ -173,8 +173,7 @@ class NascentEngine @Inject constructor(
             config.externalSwingRightBars,
         )
         val cycles = liquidityEngine.cycles(external, externalSwings, config.enableDecisionalSlq)
-        val externalDuration = externalTimeframe.minutes.toLong() * MILLIS_PER_MINUTE
-        val keyLevels = keyLevels(external, cycles, externalDuration, config)
+        val keyLevels = keyLevels(external, cycles, externalTimeframe, config)
         if (keyLevels.isEmpty()) {
             return NascentAnalysis(
                 signals = emptyList(),
@@ -443,22 +442,21 @@ class NascentEngine @Inject constructor(
         val resampled = TimeframeResampler.resample(candles, external)
         if (resampled.isEmpty()) return emptyList()
         val internalDuration = internal.minutes.toLong() * MILLIS_PER_MINUTE
-        val externalDuration = external.minutes.toLong() * MILLIS_PER_MINUTE
         val lastInternalClose = candles.last().timestamp + internalDuration
-        return resampled.filter { it.timestamp + externalDuration <= lastInternalClose }
+        return resampled.filter { external.barCloseMillis(it.timestamp) <= lastInternalClose }
     }
 
     /** Turn confirmed liquidity into the locations Nascent permits trading from. */
     private fun keyLevels(
         external: List<Candle>,
         cycles: List<LiquidityCycle>,
-        externalDuration: Long,
+        externalTimeframe: Timeframe,
         config: NascentConfig,
     ): List<ExternalKeyLevel> {
         val out = ArrayList<ExternalKeyLevel>(cycles.size * 4)
         for (cycle in cycles) {
             val closeTimestamp = external.getOrNull(cycle.confirmationIndex)?.let {
-                it.timestamp + externalDuration
+                externalTimeframe.barCloseMillis(it.timestamp)
             } ?: continue
             val points = buildList {
                 cycle.ilq?.let { add(it) }

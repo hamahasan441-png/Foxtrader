@@ -30,6 +30,7 @@ import com.foxtrader.app.domain.model.LitXConfig
 import com.foxtrader.app.domain.model.LitConfig
 import com.foxtrader.app.domain.model.asLitMayMadnessSignalConfig
 import com.foxtrader.app.domain.model.SmtConfig
+import com.foxtrader.app.domain.usecase.liquiditysweep.LiquiditySweepConfig
 import com.foxtrader.app.domain.model.SmsConfig
 import com.foxtrader.app.domain.model.tradepro.TradeProConfig
 import com.foxtrader.app.domain.usecase.chart.ChartLayout
@@ -168,6 +169,14 @@ class AppPreferences @Inject constructor(
 
     private val _smtConfig = MutableStateFlow(SmtConfig())
     val smtConfig: StateFlow<SmtConfig> = _smtConfig.asStateFlow()
+
+    /**
+     * The Liquidity Sweep rules the chart is running, so the Backtesting Lab
+     * can test the same ones. Lives as long as the chart's own study settings:
+     * for this session only.
+     */
+    private val _liquiditySweepConfig = MutableStateFlow(LiquiditySweepConfig())
+    val liquiditySweepConfig: StateFlow<LiquiditySweepConfig> = _liquiditySweepConfig.asStateFlow()
 
     private val _smsConfig = MutableStateFlow(SmsConfig())
     val smsConfig: StateFlow<SmsConfig> = _smsConfig.asStateFlow()
@@ -344,6 +353,10 @@ class AppPreferences @Inject constructor(
         val safe = config.sanitized()
         _smtConfig.value = safe
         scope.launch { context.dataStore.edit { it[KEY_SMT_CONFIG] = json.encodeToString(safe) } }
+    }
+
+    fun setLiquiditySweepConfig(config: LiquiditySweepConfig) {
+        _liquiditySweepConfig.value = config
     }
 
     fun setSmsConfig(config: SmsConfig) {

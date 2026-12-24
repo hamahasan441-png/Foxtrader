@@ -83,6 +83,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawSmtDiv
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSignalMarkers
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawValueAreaLiquidityProfiles
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawAmdZones
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawLiquiditySweepLevels
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawNascentKeyLevels
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawStrongLevelOverlay
 import com.foxtrader.app.domain.usecase.signalintel.AccumulationManipulationDistributionEngine
@@ -170,6 +171,7 @@ fun CandleChart(
     valueAreaLiquidityProfiles: List<ValueAreaLiquidityRejectionEngine.ProfileSnapshot> = emptyList(),
     amdZones: List<AccumulationManipulationDistributionEngine.Signal> = emptyList(),
     nascentKeyLevels: List<com.foxtrader.app.domain.usecase.nascent.model.ExternalKeyLevel> = emptyList(),
+    liquiditySweepLevels: List<com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquidityLevel> = emptyList(),
     strongLevelState: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelViewState? = null,
     strongLevelSettings: com.foxtrader.app.domain.usecase.stronglevel.StrongLevelSettings? = null,
     highWinTrades: List<com.foxtrader.app.domain.usecase.highwin.HighWinTrade> = emptyList(),
@@ -735,6 +737,17 @@ fun CandleChart(
         ) {
             clipRect(right = cw, bottom = ch) {
                 drawNascentKeyLevels(nascentKeyLevels, candles, viewport, cw, ch, amdLabelPaint)
+            }
+        }
+
+        if (
+            indicators.liquiditySweep &&
+            indicators.settings.liquiditySweep.showLevels &&
+            liquiditySweepLevels.isNotEmpty() &&
+            quality.structureAnnotations
+        ) {
+            clipRect(right = cw, bottom = ch) {
+                drawLiquiditySweepLevels(liquiditySweepLevels, viewport, cw, ch, amdLabelPaint)
             }
         }
 
