@@ -18,7 +18,7 @@ import kotlin.math.abs
  */
 class LiquidityLevelEngine {
 
-    /** Build the level book from the two timeframes above execution. */
+    /** Every level the two timeframes above execution mark, ordered by when it became known. */
     fun levels(
         higher: MultiTimeframeSeries,
         mid: MultiTimeframeSeries,
@@ -39,7 +39,51 @@ class LiquidityLevelEngine {
             out += equalLevels(mid, config)
         }
 
-        return deduplicate(out, config)
+        return out.sortedWith(compareBy({ it.knownFromIndex }, { it.price }))
+    }
+
+    /**
+     * The levels a sweep may target at [executionIndex].
+     *
+     * Only levels already knowable and not yet stale, one per shelf, capped per
+     * side so an old shelf far from price cannot crowd out the ones price is
+     * actually working.
+     *
+     * [levels] must be in the order the function of that name returns them.
+     */
+    fun activeAt(
+        levels: List<LiquidityLevel>,
+        executionIndex: Int,
+        config: LiquiditySweepConfig,
+    ): List<LiquidityLevel> {
+        val eligible = onePerShelf(aliveAt(levels, executionIndex, config), config)
+        val above = eligible.filter { it.aboveMarket }.takeLast(config.maxActiveLevelsPerSide)
+        val below = eligible.filter { !it.aboveMarket }.takeLast(config.maxActiveLevelsPerSide)
+        return (above + below).sortedBy { it.knownFromIndex }
+    }
+
+    /** Every level already knowable and not yet stale, duplicates included. */
+    fun aliveAt(
+        levels: List<LiquidityLevel>,
+        executionIndex: Int,
+        config: LiquiditySweepConfig,
+    ): List<LiquidityLevel> = levels.subList(
+        firstKnownFrom(levels, executionIndex - config.maxLevelAgeBars),
+        firstKnownFrom(levels, executionIndex + 1),
+    )
+
+    /**
+     * Drop the levels price has already traded through by [executionIndex]:
+     * the stops behind them are gone, so they are no target.
+     */
+    fun untouched(
+        levels: List<LiquidityLevel>,
+        candles: List<Candle>,
+        executionIndex: Int,
+    ): List<LiquidityLevel> = levels.filter { level ->
+        ((level.knownFromIndex + 1)..executionIndex).none { i ->
+            if (level.aboveMarket) candles[i].high > level.price else candles[i].low < level.price
+        }
     }
 
     /**
@@ -49,16 +93,18 @@ class LiquidityLevelEngine {
      * equal-level cluster routinely land within a tick of each other. Left
      * separate they are three chances for one sweep to fire, which inflates the
      * model's frequency without adding a single new place stops actually rest.
-     * The earliest-known member wins, so collapsing never makes a level
-     * knowable sooner than it was.
+     * The earliest-known member wins.
+     *
+     * Runs on the levels still alive at one bar, never on the whole history: a
+     * level that retired long ago must not hide a fresh one at the same price,
+     * and the answer must not depend on how much history is loaded.
      */
-    private fun deduplicate(
+    private fun onePerShelf(
         levels: List<LiquidityLevel>,
         config: LiquiditySweepConfig,
     ): List<LiquidityLevel> {
-        val sorted = levels.sortedWith(compareBy({ it.knownFromIndex }, { it.price }))
-        val kept = ArrayList<LiquidityLevel>(sorted.size)
-        for (level in sorted) {
+        val kept = ArrayList<LiquidityLevel>(levels.size)
+        for (level in levels) {
             val tolerance = abs(level.price) * config.levelClusterFraction
             val duplicate = kept.any {
                 it.aboveMarket == level.aboveMarket && abs(it.price - level.price) <= tolerance
@@ -68,28 +114,15 @@ class LiquidityLevelEngine {
         return kept
     }
 
-    /**
-     * The levels a sweep may target at [executionIndex].
-     *
-     * Only levels already knowable and not yet stale, capped per side so an old
-     * shelf far from price cannot crowd out the ones price is actually working.
-     */
-    fun activeAt(
-        levels: List<LiquidityLevel>,
-        executionIndex: Int,
-        config: LiquiditySweepConfig,
-    ): List<LiquidityLevel> {
-        val eligible = levels.filter {
-            it.knownFromIndex <= executionIndex &&
-                executionIndex - it.knownFromIndex <= config.maxLevelAgeBars
+    /** Position of the first level known at or after [executionIndex]. */
+    private fun firstKnownFrom(levels: List<LiquidityLevel>, executionIndex: Int): Int {
+        var low = 0
+        var high = levels.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (levels[mid].knownFromIndex < executionIndex) low = mid + 1 else high = mid
         }
-        val above = eligible.filter { it.aboveMarket }
-            .sortedByDescending { it.knownFromIndex }
-            .take(config.maxActiveLevelsPerSide)
-        val below = eligible.filter { !it.aboveMarket }
-            .sortedByDescending { it.knownFromIndex }
-            .take(config.maxActiveLevelsPerSide)
-        return (above + below).sortedBy { it.knownFromIndex }
+        return low
     }
 
     // ------------------------------------------------------------------
@@ -208,6 +241,9 @@ class LiquidityLevelEngine {
             for (b in a + 1 until pivots.size) {
                 val first = pivots[a]
                 val second = pivots[b]
+                // A partner that retired before this one confirmed is no longer
+                // resting liquidity, and whether it is loaded at all is chance.
+                if (series.knownFrom(second + right) - series.knownFrom(first + right) > config.maxLevelAgeBars) break
                 val tolerance = abs(priceOf(first)) * config.levelClusterFraction
                 if (abs(priceOf(first) - priceOf(second)) > tolerance) continue
 

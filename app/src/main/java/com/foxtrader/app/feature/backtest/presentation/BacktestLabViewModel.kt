@@ -622,6 +622,7 @@ class BacktestLabViewModel @Inject constructor(
             BacktestStrategyTemplate.LIQUIDITY_SWEEP -> liquiditySweepEngine.strategyFunction(
                 symbol = state.symbol,
                 timeframe = state.timeframe,
+                config = appPreferences.liquiditySweepConfig.value,
             )
             BacktestStrategyTemplate.VIRGIN_WICK -> virginWickEngine.strategyFunction(
                 symbol = state.symbol,

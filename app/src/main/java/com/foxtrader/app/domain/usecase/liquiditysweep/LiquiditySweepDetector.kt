@@ -29,12 +29,26 @@ class LiquiditySweepDetector {
         reclaimIndex: Int,
         levels: List<LiquidityLevel>,
         config: LiquiditySweepConfig,
-    ): LiquiditySweep? {
-        if (reclaimIndex !in candles.indices) return null
-        val reclaim = candles[reclaimIndex]
-        if (!reclaim.close.isFinite()) return null
+    ): LiquiditySweep? = deepest(sweepsAt(candles, reclaimIndex, levels, config))
 
-        var best: LiquiditySweep? = null
+    /**
+     * Deepest penetration wins: it collected the most liquidity, and on an
+     * equal-level cluster it is the one that actually ran the stops.
+     */
+    fun deepest(sweeps: List<LiquiditySweep>): LiquiditySweep? = sweeps.maxByOrNull(::penetration)
+
+    /** Every level in [levels] whose sweep completes its reclaim exactly at [reclaimIndex]. */
+    fun sweepsAt(
+        candles: List<Candle>,
+        reclaimIndex: Int,
+        levels: List<LiquidityLevel>,
+        config: LiquiditySweepConfig,
+    ): List<LiquiditySweep> {
+        if (reclaimIndex !in candles.indices) return emptyList()
+        val reclaim = candles[reclaimIndex]
+        if (!reclaim.close.isFinite()) return emptyList()
+
+        val found = ArrayList<LiquiditySweep>()
 
         for (level in levels) {
             if (!level.price.isFinite() || level.price <= 0.0) continue
@@ -72,6 +86,15 @@ class LiquiditySweepDetector {
             }
             if (sweepIndex < 0) continue
 
+            // The window only reaches back [maxReclaimBars], so a break that had
+            // already been accepted before it opened would look like a fresh
+            // sweep. The bar before the penetration must still be on the level's
+            // original side.
+            if (sweepIndex > 0) {
+                val before = candles[sweepIndex - 1].close
+                if (if (level.aboveMarket) before > level.price else before < level.price) continue
+            }
+
             // A bar that both penetrates and reclaims is a valid one-bar sweep,
             // but every bar between them must not have closed beyond the level:
             // that would be an accepted break with a later pullback, not a trap.
@@ -86,7 +109,7 @@ class LiquiditySweepDetector {
             }
             if (brokenAndHeld) continue
 
-            val candidate = LiquiditySweep(
+            found += LiquiditySweep(
                 level = level,
                 direction = level.sweepDirection,
                 sweepIndex = sweepIndex,
@@ -95,13 +118,9 @@ class LiquiditySweepDetector {
                 reclaimClose = reclaim.close,
                 timestamp = reclaim.timestamp,
             )
-
-            // Deepest penetration wins: it collected the most liquidity, and on
-            // an equal-level cluster it is the one that actually ran the stops.
-            if (best == null || penetration(candidate) > penetration(best)) best = candidate
         }
 
-        return best
+        return found
     }
 
     private fun penetration(sweep: LiquiditySweep): Double =

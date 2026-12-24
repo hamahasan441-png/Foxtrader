@@ -310,6 +310,10 @@ data class ChartUiState(
     val nascentKeyLevels: ImmutableList<
         com.foxtrader.app.domain.usecase.nascent.model.ExternalKeyLevel,
         > = persistentListOf(),
+    /** Liquidity Sweep levels still in play, for the opt-in level overlay. */
+    val liquiditySweepLevels: ImmutableList<
+        com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquidityLevel,
+        > = persistentListOf(),
     val supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     /**
      * Armed RSI Orderflow Reversal setups, for the opt-in debug layer.

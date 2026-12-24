@@ -6,7 +6,7 @@ import com.foxtrader.app.domain.model.Timeframe
 /**
  * Pure, stateless aggregation of a base-timeframe candle series into a higher timeframe.
  *
- * Candles are bucketed by **absolute epoch time** (`floor(timestamp / bucketMillis)`), which is the
+ * Candles are bucketed by [Timeframe.barOpenMillis] (weeks open on Monday, months on the 1st), which is the
  * correct behaviour for real market data: an H4 bar always spans a fixed wall-clock window regardless
  * of how many base bars actually printed inside it (gaps, holidays, thin sessions). Aggregation per
  * bucket is the canonical OHLCV roll-up:
@@ -32,13 +32,11 @@ object TimeframeResampler {
      */
     fun resample(base: List<Candle>, target: Timeframe): List<Candle> {
         if (base.isEmpty()) return emptyList()
-        val bucketMillis = target.minutes.toLong() * MILLIS_PER_MINUTE
-        if (bucketMillis <= 0L) return base
 
         val out = ArrayList<Candle>((base.size / target.minutes.coerceAtLeast(1)) + 1)
 
         var hasBucket = false
-        var bucketIndex = 0L
+        var bucketOpen = 0L
         var open = 0.0
         var high = 0.0
         var low = 0.0
@@ -46,13 +44,13 @@ object TimeframeResampler {
         var volume = 0.0
 
         for (candle in base) {
-            val index = Math.floorDiv(candle.timestamp, bucketMillis)
-            if (!hasBucket || index != bucketIndex) {
+            val barOpen = target.barOpenMillis(candle.timestamp)
+            if (!hasBucket || barOpen != bucketOpen) {
                 if (hasBucket) {
-                    out += Candle(bucketIndex * bucketMillis, open, high, low, close, volume)
+                    out += Candle(bucketOpen, open, high, low, close, volume)
                 }
                 hasBucket = true
-                bucketIndex = index
+                bucketOpen = barOpen
                 open = candle.open
                 high = candle.high
                 low = candle.low
@@ -66,10 +64,8 @@ object TimeframeResampler {
             }
         }
         if (hasBucket) {
-            out += Candle(bucketIndex * bucketMillis, open, high, low, close, volume)
+            out += Candle(bucketOpen, open, high, low, close, volume)
         }
         return out
     }
-
-    private const val MILLIS_PER_MINUTE = 60_000L
 }

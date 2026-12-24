@@ -88,22 +88,34 @@ class LiquiditySweepEngine @Inject constructor(
         // forever otherwise, and one shelf would produce a fresh setup on every
         // pullback that touched it — which is not what the model claims to be
         // trading, and inflates its frequency several times over.
-        val consumed = ArrayList<Pair<Boolean, Double>>()
+        //
+        // It is only remembered for as long as a level lives, and it is recorded
+        // for every live level the bar swept, whether or not that sweep was
+        // tradeable. Both keep the answer local: remembering for good, or
+        // remembering only what earlier decisions let through, would make old
+        // arrows depend on how much history happens to be loaded.
+        val consumed = ArrayDeque<ConsumedShelf>()
+        fun available(bar: Int): List<LiquidityLevel> {
+            while (consumed.isNotEmpty() && bar - consumed.first().bar > config.maxLevelAgeBars) consumed.removeFirst()
+            return levelEngine.activeAt(levels, bar, config).filterNot { level ->
+                val tolerance = kotlin.math.abs(level.price) * config.levelClusterFraction
+                consumed.any {
+                    it.aboveMarket == level.aboveMarket && kotlin.math.abs(it.price - level.price) <= tolerance
+                }
+            }
+        }
 
         val first = config.warmupBars.coerceAtLeast(MIN_BARS)
-        for (bar in first..candles.lastIndex) {
-            val active = levelEngine.activeAt(levels, bar, config)
-                .filterNot { level ->
-                    val tolerance = kotlin.math.abs(level.price) * config.levelClusterFraction
-                    consumed.any { (side, price) ->
-                        side == level.aboveMarket && kotlin.math.abs(price - level.price) <= tolerance
-                    }
-                }
-            if (active.isEmpty()) continue
+        // Collection starts before publication, so the first arrows already know
+        // which shelves were taken during the warmup.
+        for (bar in 0..candles.lastIndex) {
+            val swept = sweepDetector.sweepsAt(candles, bar, levelEngine.aliveAt(levels, bar, config), config)
+            if (swept.isEmpty()) continue
+            val active = if (bar >= first) available(bar).toSet() else emptySet()
+            swept.forEach { consumed.addLast(ConsumedShelf(bar, it.level.aboveMarket, it.level.price)) }
 
-            val sweep = sweepDetector.sweepAt(candles, bar, active, config) ?: continue
+            val sweep = sweepDetector.deepest(swept.filter { it.level in active }) ?: continue
             sweeps += sweep
-            consumed += sweep.level.aboveMarket to sweep.level.price
             state = SweepState.RECLAIMED
 
             // Step 1 gates step 3: the bias as it stood when the sweep
@@ -118,7 +130,11 @@ class LiquiditySweepEngine @Inject constructor(
                 direction = sweep.direction,
                 entry = entry.price,
                 sweep = sweep,
-                opposingLevels = levelEngine.activeAt(levels, entry.index, config),
+                opposingLevels = levelEngine.untouched(
+                    levelEngine.activeAt(levels, entry.index, config),
+                    candles,
+                    entry.index,
+                ),
                 config = config,
             ) ?: continue
 
@@ -149,6 +165,7 @@ class LiquiditySweepEngine @Inject constructor(
         return LiquiditySweepAnalysis(
             bias = latestBias,
             levels = levels,
+            activeLevels = levelEngine.untouched(available(candles.lastIndex), candles, candles.lastIndex),
             sweeps = sweeps,
             signals = published.sortedBy { it.entryIndex },
             state = if (published.isEmpty()) state else SweepState.ENTRY_READY,
@@ -230,6 +247,9 @@ class LiquiditySweepEngine @Inject constructor(
     }
 
     private fun format(value: Double) = String.format(java.util.Locale.US, "%.5f", value)
+
+    /** Liquidity a sweep has already collected, and when. */
+    private data class ConsumedShelf(val bar: Int, val aboveMarket: Boolean, val price: Double)
 
     private companion object {
         /** Enough execution bars for two timeframes above to exist at all. */

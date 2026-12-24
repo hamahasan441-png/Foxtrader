@@ -68,6 +68,17 @@ enum class Timeframe(val label: String, val minutes: Int) {
         }
     }
 
+    /**
+     * Close time of the bucket that contains [timestamp], which is the open
+     * time of the next one. Months differ in length, so adding `minutes` to
+     * [barOpenMillis] is only right up to a week.
+     */
+    fun barCloseMillis(timestamp: Long): Long {
+        val open = barOpenMillis(timestamp)
+        if (this != MN) return open + minutes.toLong() * 60_000L
+        return Instant.ofEpochMilli(open).atZone(ZoneOffset.UTC).plusMonths(1).toInstant().toEpochMilli()
+    }
+
     companion object {
         fun fromLabel(label: String): Timeframe = entries.firstOrNull { it.label == label } ?: M15
     }

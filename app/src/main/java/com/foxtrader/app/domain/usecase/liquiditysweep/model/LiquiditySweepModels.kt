@@ -116,6 +116,8 @@ data class LiquiditySweepSignal(
 data class LiquiditySweepAnalysis(
     val bias: SweepBias?,
     val levels: List<LiquidityLevel>,
+    /** The levels still in play on the last bar: alive, not swept, not traded through. */
+    val activeLevels: List<LiquidityLevel>,
     val sweeps: List<LiquiditySweep>,
     val signals: List<LiquiditySweepSignal>,
     val state: SweepState,
@@ -125,6 +127,7 @@ data class LiquiditySweepAnalysis(
         fun empty(reason: String) = LiquiditySweepAnalysis(
             bias = null,
             levels = emptyList(),
+            activeLevels = emptyList(),
             sweeps = emptyList(),
             signals = emptyList(),
             state = SweepState.IDLE,

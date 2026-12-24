@@ -73,14 +73,17 @@ Both halves are required:
 
 Without the reclaim, a sweep and an accepted break are indistinguishable, and the trap the model exists to trade
 never happened. A break that closes beyond the level and *stays* there for a bar before returning is explicitly
-rejected: that is a break with a pullback, which is the opposite signal.
+rejected, however long ago the break began: that is a break with a pullback, which is the opposite signal.
 
 ## 4. Liquidity is consumed
 
-**A level is swept once.** Once the stops behind it have been run they are gone, and the shelf is no longer a place
+**A shelf is swept once within `maxLevelAgeBars`.** Once the stops behind it have been run they are gone, and the shelf is no longer a place
 liquidity rests. Without this the same level re-arms on every pullback that touches it: in measurement, removing
 consumption inflated sweeps from 297 to 4 943 on the same 12 000 bars — a model firing sixteen times as often as the
 one described, on setups that no longer exist.
+
+The memory ends where a level's own life ends. A shelf remembered for good would block its price forever, and would
+make old arrows depend on how much history is loaded.
 
 Levels that describe the same shelf are also collapsed before any of this: an MTF swing high, an HTF swing high and
 an equal-level cluster routinely land within a tick of each other, and left separate they are three chances for one
@@ -100,8 +103,8 @@ Retest depth is measured as a fraction of the sweep leg rather than a fixed dist
 thing on a two-pip scalp and a fifty-pip swing.
 
 **The stop goes beyond the swept extreme**, because that is the price the market has already proved it rejected.
-Anything tighter sits inside the noise the sweep just created. The target is the nearest untouched opposing
-liquidity, falling back to a fixed multiple when there is none; a setup that cannot reach `minRiskReward` is
+Anything tighter sits inside the noise the sweep just created. The target is the nearest opposing liquidity price has
+not traded through since it was marked, falling back to a fixed multiple when there is none; a setup that cannot reach `minRiskReward` is
 rejected rather than taken at a worse price.
 
 ## 6. Non-repaint
@@ -109,6 +112,11 @@ rejected rather than taken at a worse price.
 `analyze()` is a pure function of the closed-bar prefix: run over candles truncated at bar `t`, it returns exactly
 what the full-series run reports for bars at or before `t`. Every event carries the bar it became knowable on — the
 level, the bias, the sweep, the entry — and each is published on that bar, never on the bar it started forming.
+
+A setup ends as soon as price trades at its stop, so no entry is published after that.
+
+Loading older history does not change arrows further than `2 * maxLevelAgeBars` bars from the first loaded bar. Closer
+than that, the levels before the first bar are missing, so arrows there can still change.
 
 Signal identity is `symbol | timeframe | direction | level price | sweep bar | entry bar`: structural facts only, so
 recalculation noise or a changed target cannot manufacture a second arrow for one confirmed sweep.
