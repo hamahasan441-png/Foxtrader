@@ -78,6 +78,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawStruct
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSupportResistanceZones
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSuperTrend
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSweepHunterOverlay
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawDeepNumerologyOverlay
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawTimeAxis
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSmtDivergences
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSignalMarkers
@@ -177,6 +178,8 @@ fun CandleChart(
     highWinTrades: List<com.foxtrader.app.domain.usecase.highwin.HighWinTrade> = emptyList(),
     sweepAnalysis: com.foxtrader.app.domain.usecase.sweephunter.SweepAnalysis? = null,
     sweepModes: Set<com.foxtrader.app.domain.usecase.sweephunter.SweepMode> = emptySet(),
+    deepNumerologyAnalysis: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyAnalysis? = null,
+    deepNumerologySettings: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings? = null,
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -798,6 +801,20 @@ fun CandleChart(
         if (indicators.sweepHunter && sweepAnalysis != null && quality.structureAnnotations) {
             clipRect(right = cw, bottom = ch) {
                 drawSweepHunterOverlay(sweepAnalysis, sweepModes, candles, viewport, cw, ch, amdLabelPaint)
+            }
+        }
+        if (indicators.deepNumerology && deepNumerologyAnalysis != null && quality.structureAnnotations) {
+            clipRect(right = cw, bottom = ch) {
+                drawDeepNumerologyOverlay(
+                    analysis = deepNumerologyAnalysis,
+                    settings = deepNumerologySettings
+                        ?: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings(),
+                    candles = candles,
+                    viewport = viewport,
+                    cw = cw,
+                    ch = ch,
+                    labelPaint = amdLabelPaint,
+                )
             }
         }
 

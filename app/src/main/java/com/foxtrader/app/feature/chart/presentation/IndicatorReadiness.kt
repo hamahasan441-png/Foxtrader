@@ -156,6 +156,12 @@ enum class ChartStudyId(
         requiresTimeAxis = true,
         contextHint = "Liquidity sweeps, 1:1. Any symbol and timeframe. Loads its own M15 and D1 candles. Experimental, signals only",
     ),
+    DEEP_NUMEROLOGY(
+        "Deep Numerology",
+        0,
+        requiresTimeAxis = true,
+        contextHint = "20 numerical engines, M1 to D1. Experimental, signals only",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }
