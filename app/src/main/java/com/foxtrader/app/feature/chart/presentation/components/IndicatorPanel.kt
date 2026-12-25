@@ -167,6 +167,9 @@ fun IndicatorPanel(
                         StudyItem("Sweep Hunter (Prime / Swing)", ChartStudyId.SWEEP_HUNTER, toggles.sweepHunter) { t ->
                             t.copy(sweepHunter = !t.sweepHunter)
                         },
+                        StudyItem("Deep Numerology (20 engines)", ChartStudyId.DEEP_NUMEROLOGY, toggles.deepNumerology) { t ->
+                            t.copy(deepNumerology = !t.deepNumerology)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )
