@@ -32,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.foxtrader.app.domain.model.MarketDataStateClassifier
+import com.foxtrader.app.domain.model.MarketDataState
+import com.foxtrader.app.domain.usecase.deepnumerology.ConfirmationRule
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyAnalysis
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings
 import com.foxtrader.app.domain.usecase.deepnumerology.EngineReadiness
@@ -131,6 +134,14 @@ fun DeepNumerologyChartPanel(
                 )
                 return@Column
             }
+            if (!state.actionable) {
+                Line(
+                    "Live signals paused: data is ${state.source.state.label}" +
+                        (state.source.error?.let { " · $it" } ?: "") +
+                        (if (state.source.lastUpdateMs > 0L) " · last bar ${HighWinFormat.time(state.source.lastUpdateMs)}" else ""),
+                    colors.warning,
+                )
+            }
             Compact(analysis, cfg, state, price, stats)
             if (!expanded) return@Column
             Column(
@@ -178,15 +189,17 @@ private fun Compact(
         )
     }
     val open = analysis.signals.lastOrNull { it.isOpen }
-    if (open != null) {
+    if (open != null && state.actionable) {
         val live = price?.let { open.liveR(it) }
         val color = if (open.direction == SignalDirection.BUY) colors.bullishText else colors.bearishText
         Line(
             "${open.direction.label} OPEN ${HighWinFormat.price(open.entry)} · SL ${HighWinFormat.price(open.stop)} · TP ${HighWinFormat.price(open.target)}" +
-                live?.let { " · ${HighWinFormat.r(it)} live" }.orEmpty() + " · ${open.engines.size} eng",
+                live?.let { " · ${HighWinFormat.r(it)} live" }.orEmpty() + " · ${open.engines.size} eng · ${open.phaseAtCreation.label}",
             color,
             bold = true,
         )
+    } else if (open != null) {
+        Line("Open signal hidden: data is not LIVE.", colors.warning)
     } else {
         Line("No open signal right now.", colors.textMuted)
     }
@@ -197,15 +210,19 @@ private fun Compact(
         val ci = if (wr != null && stats.wilsonLowPercent != null && stats.wilsonHighPercent != null) {
             " (95% CI ${pct(stats.wilsonLowPercent)}–${pct(stats.wilsonHighPercent)})"
         } else ""
-        Line("✓ ${stats.wins}  ✗ ${stats.losses}  ·  win rate ${pct(wr)}$ci  ·  net ${HighWinFormat.r(stats.totalNetR)}", colors.textPrimary, bold = true)
+        Line("✓ ${stats.wins}  ✗ ${stats.losses}  ·  win rate ${pct(wr)}$ci", colors.textPrimary, bold = true)
+        Line(
+            "gross ${HighWinFormat.r(stats.totalGrossR)} · net ${HighWinFormat.r(stats.totalNetR)} · break-even ${pct(stats.breakEvenWinRatePercent)} · n_eff ${num(stats.effectiveSample, 1)}",
+            if (stats.totalNetR >= 0.0) colors.bullishText else colors.bearishText,
+        )
         val flag = if (stats.sampleSufficient) "sample ok" else "provisional ${stats.resolved}/${cfg.minSamplesForValidation}"
         Line(
             "binary ${stats.resolved} · $flag · exp +${stats.expiredProfit}/−${stats.expiredLoss}/=${stats.expiredFlat} · void ${stats.voids} · open ${stats.unresolved}",
             if (stats.sampleSufficient) colors.textSecondary else colors.warning,
         )
     }
-    if (cfg.spread + cfg.commission == 0.0) {
-        Line("Gross results: spread and commission are 0. Enter costs in Settings.", colors.warning)
+    if (stats.total > 0 && !stats.costsCovered) {
+        Line("Gross only: these records have no trading costs. Enter spread, commission and slippage in Settings.", colors.warning)
     }
 }
 
@@ -216,23 +233,24 @@ private fun Header(symbol: String, state: DeepNumerologyState?, cfg: DeepNumerol
     val colors = FoxTheme.colors
     val analysis = state?.analysis
     val error = state?.source?.error
-    val dot: Color
-    val status: String
-    if (state == null || (state.source.loading && analysis == null)) {
-        dot = colors.textMuted
-        status = "loading…"
-    } else if (error != null && analysis == null) {
-        dot = colors.bearish
-        status = "offline"
-    } else if (analysis == null) {
-        dot = colors.warning
-        status = "loading closed candles…"
-    } else if (analysis.barsAnalysed < NumerologySpec.MIN_BARS) {
-        dot = colors.warning
-        status = "too few ${state.timeframe} candles"
-    } else {
-        dot = colors.bullish
-        status = "${analysis.barsAnalysed} ${state.timeframe} · ${cfg.displayMode.label}" + if (error != null) " · feed error" else ""
+    val dataState = state?.source?.state
+    val ageText = if ((state?.source?.lastUpdateMs ?: 0L) > 0L) " · age ${MarketDataStateClassifier.ageLabel(state?.source?.ageMs ?: 0L)}" else ""
+    val dot: Color = when (dataState) {
+        MarketDataState.LIVE -> colors.bullish
+        MarketDataState.DELAYED -> colors.warning
+        MarketDataState.STALE, MarketDataState.ERROR, MarketDataState.OFFLINE -> colors.bearish
+        else -> colors.textMuted
+    }
+    val status: String = when {
+        state == null || dataState == null -> "loading…"
+        dataState == MarketDataState.CONNECTING -> "connecting…"
+        error != null && analysis == null -> "${dataState.label} · no data"
+        dataState == MarketDataState.ERROR -> "ERROR$ageText"
+        dataState == MarketDataState.LIVE -> "LIVE$ageText · ${analysis?.barsAnalysed ?: state.source.candles} ${state.timeframe} · ${cfg.displayMode.label}"
+        dataState == MarketDataState.DELAYED -> "DELAYED$ageText · ${analysis?.barsAnalysed ?: state.source.candles} ${state.timeframe} · ${cfg.displayMode.label}"
+        dataState == MarketDataState.CACHED -> "CACHED · not live · ${analysis?.barsAnalysed ?: state.source.candles} ${state.timeframe}"
+        dataState == MarketDataState.STALE -> "STALE$ageText · paused"
+        else -> "${dataState.label}$ageText"
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(
@@ -273,7 +291,7 @@ private fun DisplaySection(cfg: DeepNumerologySettings, onUpdate: ((DeepNumerolo
         SettingSwitch("Show signals (arrows, results)", cfg.showSignals) { on -> onUpdate { it.copy(showSignals = on) } }
         SettingSwitch("Show signal history", cfg.showHistory) { on -> onUpdate { it.copy(showHistory = on) } }
         SettingSwitch("Show resonance zones", cfg.showZones) { on -> onUpdate { it.copy(showZones = on) } }
-        Line("SMART: arrows and results. GEOMETRY: zones, levels and cycle windows. DEEP X-RAY: score parts, forecasts and cycles.", colors.textMuted)
+        Line("SMART: validated arrows, active zones and the open trade. PRO: validated history, zones, outcomes and levels. RESEARCH: all candidates, rejected records, score parts, forecasts and cycles.", colors.textMuted)
     }
 }
 
@@ -309,6 +327,10 @@ private fun PerformanceSection(
             Line(
                 "Expectancy ${num(stats.expectancyR, 3)}R (CI ${num(stats.expectancyCiLowR, 3)} to ${num(stats.expectancyCiHighR, 3)}) · profit factor ${num(stats.profitFactor)} · net ${HighWinFormat.r(stats.totalNetR)}",
                 if (stats.totalNetR >= 0.0) colors.bullishText else colors.bearishText,
+            )
+            Line(
+                "Gross ${HighWinFormat.r(stats.totalGrossR)} · net ${HighWinFormat.r(stats.totalNetR)} · break-even win rate ${pct(stats.breakEvenWinRatePercent)} · effective n ${num(stats.effectiveSample, 1)} · costs recorded: ${if (stats.costsCovered) "yes" else "no"}",
+                colors.textSecondary,
             )
             Line("Worst fall ${HighWinFormat.r(-stats.maxDrawdownR)} · longest losing run ${stats.longestLosingRun} · avg win ${num(stats.averageWinR, 2)}R · avg loss ${num(stats.averageLossR, 2)}R", colors.textSecondary)
             Line("Shown separately and not in win rate: expired +${stats.expiredProfit} / −${stats.expiredLoss} / =${stats.expiredFlat} · void ${stats.voids} · unresolved ${stats.unresolved}", colors.textSecondary)
@@ -419,7 +441,9 @@ private fun SignalListSection(signals: List<NumerologySignal>) {
             Line("No signal with these filters yet.", colors.textMuted)
             return@Section
         }
-        signals.sortedByDescending { it.confirmationTimeMs }.take(MAX_ROWS).forEach { s ->
+        val sorted = remember(signals) { signals.sortedByDescending { it.confirmationTimeMs } }
+        var rows by remember(signals) { mutableStateOf(MAX_ROWS) }
+        sorted.take(rows).forEach { s ->
             val r = s.rNet ?: s.rGross
             val rText = when {
                 s.rNet != null -> " net ${HighWinFormat.r(s.rNet)}"
@@ -440,7 +464,13 @@ private fun SignalListSection(signals: List<NumerologySignal>) {
                 color,
             )
         }
-        if (signals.size > MAX_ROWS) Line("Newest $MAX_ROWS of ${signals.size}", colors.textMuted)
+        if (sorted.size > rows) {
+            ActionLine(
+                "Newest $rows of ${sorted.size}",
+                "Show more",
+                onClick = { rows = (rows + MAX_ROWS).coerceAtMost(sorted.size) },
+            )
+        }
     }
 }
 
@@ -518,14 +548,21 @@ private fun SettingsSection(cfg: DeepNumerologySettings, livePrice: Double?, onU
         Step("Stop buffer (ATR)", HighWinFormat.input(cfg.stopBufferAtr), { onUpdate { it.copy(stopBufferAtr = (it.stopBufferAtr - 0.05).coerceIn(0.0, 3.0)) } }, { onUpdate { it.copy(stopBufferAtr = (it.stopBufferAtr + 0.05).coerceIn(0.0, 3.0)) } })
         Step("Zone width (ATR half)", HighWinFormat.input(cfg.zoneToleranceAtr), { onUpdate { it.copy(zoneToleranceAtr = (it.zoneToleranceAtr - 0.02).coerceIn(0.02, 2.0)) } }, { onUpdate { it.copy(zoneToleranceAtr = (it.zoneToleranceAtr + 0.02).coerceIn(0.02, 2.0)) } })
         Step("Minimum zone score", num(cfg.minResonanceScore, 0), { onUpdate { it.copy(minResonanceScore = (it.minResonanceScore - 2.0).coerceIn(0.0, 100.0)) } }, { onUpdate { it.copy(minResonanceScore = (it.minResonanceScore + 2.0).coerceIn(0.0, 100.0)) } })
+        FilterRow("Confirmation rule (closed candle)", ConfirmationRule.entries, cfg.confirmationRule, { it.label }, onSelect = { rule -> onUpdate { it.copy(confirmationRule = rule) } })
+        Step("Cooldown after resolution (bars, 0 = horizon)", "${cfg.cooldownBars}", { onUpdate { it.copy(cooldownBars = (it.cooldownBars - 2).coerceIn(0, 500)) } }, { onUpdate { it.copy(cooldownBars = (it.cooldownBars + 2).coerceIn(0, 500)) } })
+        Step("Max open signals", "${cfg.maxOpenSignals}", { onUpdate { it.copy(maxOpenSignals = (it.maxOpenSignals - 1).coerceIn(1, 20)) } }, { onUpdate { it.copy(maxOpenSignals = (it.maxOpenSignals + 1).coerceIn(1, 20)) } })
+        Step("Min independent evidence families", "${cfg.minFamiliesPerZone}", { onUpdate { it.copy(minFamiliesPerZone = (it.minFamiliesPerZone - 1).coerceIn(1, 4)) } }, { onUpdate { it.copy(minFamiliesPerZone = (it.minFamiliesPerZone + 1).coerceIn(1, 4)) } })
         Step("Spread (price units, round trip)", HighWinFormat.input(cfg.spread), { onUpdate { it.copy(spread = (it.spread - costStep).coerceAtLeast(0.0)) } }, { onUpdate { it.copy(spread = (it.spread + costStep).coerceAtMost(1e6)) } })
         Step("Commission (price units, round trip)", HighWinFormat.input(cfg.commission), { onUpdate { it.copy(commission = (it.commission - costStep).coerceAtLeast(0.0)) } }, { onUpdate { it.copy(commission = (it.commission + costStep).coerceAtMost(1e6)) } })
+        Step("Slippage (price units, round trip)", HighWinFormat.input(cfg.slippage), { onUpdate { it.copy(slippage = (it.slippage - costStep).coerceAtLeast(0.0)) } }, { onUpdate { it.copy(slippage = (it.slippage + costStep).coerceAtMost(1e6)) } })
         Line("Tick grid: ${if (cfg.tickSize > 0.0) HighWinFormat.input(cfg.tickSize) else "auto (ATR(14) / 144)"} · swing ${cfg.swingLookback} bars/side · anchors ${cfg.maxAnchors} · context every ${cfg.contextStride} bars", colors.textMuted)
         Step("Research: max evaluations", "${cfg.budget.maxEvaluations}", { onUpdate { it.copy(budget = it.budget.copy(maxEvaluations = (it.budget.maxEvaluations - 40).coerceIn(16, 2000))) } }, { onUpdate { it.copy(budget = it.budget.copy(maxEvaluations = (it.budget.maxEvaluations + 40).coerceIn(16, 2000))) } })
         Step("Research: time budget (ms)", "${cfg.budget.maxTimeMs}", { onUpdate { it.copy(budget = it.budget.copy(maxTimeMs = (it.budget.maxTimeMs - 100).coerceIn(50, 10_000))) } }, { onUpdate { it.copy(budget = it.budget.copy(maxTimeMs = (it.budget.maxTimeMs + 100).coerceIn(50, 10_000))) } })
         Step("Research: runs per session", "${cfg.budget.maxRunsPerSession}", { onUpdate { it.copy(budget = it.budget.copy(maxRunsPerSession = (it.budget.maxRunsPerSession - 1).coerceIn(0, 20))) } }, { onUpdate { it.copy(budget = it.budget.copy(maxRunsPerSession = (it.budget.maxRunsPerSession + 1).coerceIn(0, 20))) } })
         Step("Research: seed", "${cfg.budget.seed}", { onUpdate { it.copy(budget = it.budget.copy(seed = it.budget.seed - 1)) } }, { onUpdate { it.copy(budget = it.budget.copy(seed = it.budget.seed + 1)) } })
-        Line("Validation gate: at least ${cfg.minSamplesForValidation} resolved trades per engine · 95% Wilson lower bound ≥ ${pct(cfg.minWinRateLowerBound * 100)} · mean net R ≥ ${num(cfg.minExpectancyR, 2)}. Only then does an engine move from experimental to validated.", colors.textSecondary)
+        FilterRow("Max spread (ATR, 0 = off)", listOf(0.0, 0.05, 0.1, 0.15, 0.25), cfg.maxSpreadAtr, { num(it, 2) }, onSelect = { v -> onUpdate { it.copy(maxSpreadAtr = v) } })
+        SettingSwitch("Require recorded costs for validation", cfg.requireCosts) { on -> onUpdate { it.copy(requireCosts = on) } }
+        Line("Validation gate: at least ${cfg.minSamplesForValidation} resolved trades per engine · 95% Wilson lower bound ≥ payoff/cost break-even (and ≥ ${pct(cfg.minWinRateLowerBound * 100)} if set) · mean net R ≥ ${num(cfg.minExpectancyR, 2)} · block-bootstrap net R CI low > 0 · costs recorded. Only then does an engine move from experimental to validated.", colors.textSecondary)
     }
 }
 
@@ -536,7 +573,10 @@ private fun InfoSection(analysis: DeepNumerologyAnalysis, cfg: DeepNumerologySet
         Line("Experimental research study. Signals only: no orders, no alerts. Profitability is not promised.", colors.warning)
         Line("All confirmed signals stay visible, including losses. First-shown projection fields never change; later runs only add records or fill an open record once.", colors.textMuted)
         Line("✓ win / ✗ loss count in win rate. ◇ expired, — void and ○ open are shown separately and excluded from win rate.", colors.textMuted)
-        Line("Resonance score is a 0–100 blend of convergence, reliability, phase and stability. It is not a probability.", colors.textMuted)
+        Line("Resonance score is a 0–100 blend of family convergence, reliability, phase and stability. It is not a probability.", colors.textMuted)
+        Line("Convergence counts independent evidence families, not correlated formulas. A zone needs ${cfg.minFamiliesPerZone} family/families before it may signal.", colors.textMuted)
+        Line("Governor (this scan): ${analysis.governor.candidates} candidates · ${analysis.governor.emitted} emitted · blocked ${analysis.governor.blocked.entries.joinToString(", ") { "${it.key}=${it.value}" }.ifBlank { "none" }}", colors.textSecondary)
+        Line("Lifecycle: discovered → watching → touched → confirmed → validated/triggered → resolved; invalidated, expired, rejected and conflicted are terminal or try-again states. One open signal per zone, opposing signals blocked, re-entry only after a zone reset.", colors.textMuted)
         Line("Formula ${analysis.formulaVersion} · params ${analysis.parametersHash} · ${analysis.barsAnalysed} bars · gaps ${analysis.dataGaps} · ${HighWinFormat.time(analysis.fromTimeMs)} to ${HighWinFormat.time(analysis.toTimeMs)}", colors.textMuted)
         Line("Records: backtest = historical scan of the closed series; live/demo = first seen on the newest closed bar. Counted separately.", colors.textMuted)
     }

@@ -651,7 +651,14 @@ object FractalMath {
                     val y = ys[i] + (ys[i + 1] - ys[i]) * f
                     val cx = floor(x / eps).toLong()
                     val cy = floor(y / eps).toLong()
-                    cells += (cx shl 32) xor (cy and 0xFFFFFFFFL)
+                    // Pack (cx, cy) into a Long and mix it: with the raw packing Long.hashCode()
+                    // returned cx only, so every cell of a column landed in one HashMap bucket
+                    // and the set treeified. The multiply and xorshift are both bijections, so
+                    // distinct cells keep distinct keys.
+                    val packed = (cx shl 32) or (cy and 0xFFFFFFFFL)
+                    var mixed = packed * -7046029254386353131L
+                    mixed = mixed xor (mixed ushr 32)
+                    cells += mixed
                 }
             }
             if (cells.isNotEmpty()) {

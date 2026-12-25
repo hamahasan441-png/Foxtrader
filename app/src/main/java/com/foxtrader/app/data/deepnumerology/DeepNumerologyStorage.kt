@@ -6,6 +6,7 @@ import com.foxtrader.app.domain.model.DataProvider
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyArchive
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyCodec
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings
+import com.foxtrader.app.domain.usecase.deepnumerology.NumerologyResearchLoop
 import com.foxtrader.app.domain.usecase.deepnumerology.ResearchReport
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,17 @@ class DeepNumerologyStorage
             write(researchFile(symbol, timeframe, provider), DeepNumerologyCodec.encodeResearch(report))
         }
 
+        fun loadNegativeKnowledge(symbol: String, timeframe: String, provider: DataProvider): NumerologyResearchLoop.NegativeKnowledgeRegistry {
+            val file = negativeFile(symbol, timeframe, provider)
+            if (!file.isFile) return NumerologyResearchLoop.NegativeKnowledgeRegistry()
+            return runCatching { NumerologyResearchLoop.decodeNegativeKnowledge(file.readText()) }
+                .getOrDefault(NumerologyResearchLoop.NegativeKnowledgeRegistry())
+        }
+
+        fun saveNegativeKnowledge(symbol: String, timeframe: String, provider: DataProvider, registry: NumerologyResearchLoop.NegativeKnowledgeRegistry) {
+            write(negativeFile(symbol, timeframe, provider), NumerologyResearchLoop.encodeNegativeKnowledge(registry))
+        }
+
         private fun write(file: File, text: String) {
             val tmp = File(dir, "${file.name}.tmp")
             runCatching {
@@ -74,6 +86,9 @@ class DeepNumerologyStorage
 
         private fun researchFile(symbol: String, timeframe: String, provider: DataProvider): File =
             File(dir, "research_${key(symbol, timeframe, provider)}.txt")
+
+        private fun negativeFile(symbol: String, timeframe: String, provider: DataProvider): File =
+            File(dir, "negative_${key(symbol, timeframe, provider)}.txt")
 
         private fun key(symbol: String, timeframe: String, provider: DataProvider): String =
             "${URLEncoder.encode(symbol, "UTF-8")}_${URLEncoder.encode(timeframe, "UTF-8")}_${provider.name}"

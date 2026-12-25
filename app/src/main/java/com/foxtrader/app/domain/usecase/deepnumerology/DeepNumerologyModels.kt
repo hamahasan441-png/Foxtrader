@@ -2,16 +2,37 @@ package com.foxtrader.app.domain.usecase.deepnumerology
 
 import kotlin.math.abs
 
+/** Explicit zone lifecycle states. Only CONFIRMED/VALIDATED/TRIGGERED states may hold a signal. */
+enum class ZoneState(val label: String) {
+    DISCOVERED("Discovered"),
+    WATCHING("Watching"),
+    TOUCHED("Touched"),
+    CONFIRMED("Confirmed"),
+    VALIDATED("Validated"),
+    TRIGGERED("Triggered"),
+    RESOLVED("Resolved"),
+    REJECTED("Rejected"),
+    INVALIDATED("Invalidated"),
+    EXPIRED("Expired"),
+    CONFLICTED("Conflicted"),
+    ;
+
+    val terminal: Boolean get() = this == INVALIDATED || this == EXPIRED
+}
+
 /** Display modes of the standalone Deep Numerology chart study. */
 enum class NumerologyDisplayMode(val label: String) {
-    /** BUY/SELL arrows, entry/stop/target, historical win/loss markers, compact win rate. */
+    /** SMART (default): validated BUY/SELL arrows, active zones, open trade levels, compact win rate. */
     SMART("SMART"),
 
-    /** Prioritised numerical levels, projections, resonance zones, cycle markers and intersections. */
-    GEOMETRY("GEOMETRY"),
+    /** PRO view: validated history, zones, outcome markers, entry/stop/target and evidence on tap.
+     *  The enum name is kept for stored-settings compatibility; the UI label is PRO. */
+    GEOMETRY("PRO"),
 
-    /** Formula contributions, cycle and phase alignment, time windows, uncertainty and evidence on tap. */
-    DEEP_X_RAY("DEEP X-RAY"),
+    /** RESEARCH view: all candidates, rejected and experimental records, formulas, failure reasons,
+     *  forecasts, calibration and research log. Enum name kept for stored-settings compatibility;
+     *  the UI label is RESEARCH. */
+    DEEP_X_RAY("RESEARCH"),
 }
 
 /** The twenty numerical engines. IDs are stable and appear in the experiment registry. */
@@ -84,6 +105,20 @@ data class ResonanceZone(
     val firstSeenBar: Int,
     /** True when the zone is still active at the newest analysed bar. */
     val active: Boolean = true,
+    /** Number of independent evidence families in [engines]. */
+    val independentFamilies: Int = 0,
+    /** 0..1 freshness of the zone; falls as the zone ages without a touch. */
+    val freshness: Double = 1.0,
+    /** Bars since the zone was first discovered. */
+    val ageBars: Int = 0,
+    /** Number of closed bars that touched the zone. */
+    val touches: Int = 0,
+    /** Number of touches that closed back on the origin side. */
+    val rejections: Int = 0,
+    /** Current lifecycle state. */
+    val state: ZoneState = ZoneState.DISCOVERED,
+    /** Why the zone was invalidated, expired or conflicted; empty otherwise. */
+    val stateReason: String = "",
 )
 
 enum class ZoneRole(val label: String) { SUPPORT("Support"), RESISTANCE("Resistance"), NEUTRAL("Level") }
@@ -101,12 +136,19 @@ enum class SignalDirection(val label: String) {
 
 /** Lifecycle of a forecast or a confirmed signal. */
 enum class NumerologyPhase(val label: String) {
+    DISCOVERED("Discovered"),
     PROJECTED("Projected"),
     WATCHING("Watching"),
+    TOUCHED("Touched"),
     INTERACTION("Interaction"),
     CONFIRMATION("Confirmed"),
     VALIDATED_SIGNAL("Validated signal"),
+    TRIGGERED("Triggered"),
     RESOLVED("Resolved"),
+    REJECTED("Rejected"),
+    INVALIDATED("Invalidated"),
+    EXPIRED("Expired"),
+    CONFLICTED("Conflicted"),
 }
 
 /** Outcome of a confirmed signal. Expired and void outcomes are kept out of the binary win rate. */
@@ -173,13 +215,17 @@ data class NumerologySignal(
     val exitPrice: Double? = null,
     /** Result in R, before costs. */
     val rGross: Double? = null,
-    /** Result in R, after spread and commission expressed in price units. */
+    /** Result in R, after spread, commission and slippage expressed in price units. */
     val rNet: Double? = null,
+    /** Close time of the bar at which the producing zone was first discovered. */
+    val discoveryTimeMs: Long = 0L,
+    /** Assumed slippage in price units (round trip), added to spread and commission. */
+    val slippage: Double = 0.0,
 ) {
     val risk: Double get() = abs(entry - stop)
     val reward: Double get() = abs(target - entry)
     val isOpen: Boolean get() = outcome == SignalOutcome.UNRESOLVED
-    val costPerUnit: Double get() = spread + commission
+    val costPerUnit: Double get() = spread + commission + slippage
 
     /** Live R at [price], before costs. */
     fun liveR(price: Double): Double = if (risk > 0.0) direction.sign * (price - entry) / risk else 0.0
@@ -323,6 +369,8 @@ data class DeepNumerologyAnalysis(
     val research: ResearchReport? = null,
     /** Reason why no signal is shown right now, when applicable. */
     val noSignalReason: String = "",
+    /** Candidate and blocked counts of the signal governor for this scan. */
+    val governor: GovernorStats = GovernorStats(),
 ) {
     val activeZones: List<ResonanceZone> get() = zones.filter { it.active }
     val latestSignals: List<NumerologySignal> get() = signals.takeLast(50)
@@ -371,7 +419,9 @@ data class SignalFilter(
 
 /** Stable spec constants. */
 object NumerologySpec {
-    const val FORMULA_VERSION = "DN-OMEGA-1.0.0"
+    const val FORMULA_VERSION = "DN-OMEGA-3.0.0"
     const val MIN_BARS = 80
     const val MAX_BARS = 6_000
+    /** Resolved forecasts kept in the archive; signals are never dropped. */
+    const val MAX_FORECASTS_RETAINED = 4_000
 }
