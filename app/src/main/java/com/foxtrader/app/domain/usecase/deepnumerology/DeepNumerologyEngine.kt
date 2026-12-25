@@ -3,6 +3,7 @@ package com.foxtrader.app.domain.usecase.deepnumerology
 import com.foxtrader.app.domain.model.Candle
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
@@ -19,7 +20,8 @@ data class DeepNumerologyArchive(
  * First-shown records are immutable: projection fields never change, a resolved
  * outcome is never replaced, and a later run can only add new records or fill
  * the outcome of a record that was still open. Forecast updates append new
- * forecasts; the original forecast is preserved.
+ * forecasts; the original forecast is preserved. Signals are never dropped;
+ * only old resolved forecasts are trimmed beyond the retention cap.
  */
 object NumerologyArchive {
     fun merge(previous: DeepNumerologyArchive, fresh: DeepNumerologyArchive): DeepNumerologyArchive {
@@ -54,7 +56,7 @@ object NumerologyArchive {
             addAll(previous.forecasts.map { it.id })
             addAll(fresh.forecasts.map { it.id })
         }
-        val forecasts = forecastIds.mapNotNull { id ->
+        val mergedForecasts = forecastIds.mapNotNull { id ->
             val p = prevForecasts[id]
             val f = freshForecasts[id]
             when {
@@ -71,20 +73,38 @@ object NumerologyArchive {
                 else -> p
             }
         }.sortedBy { it.createdAtMs }
+        val forecasts = if (mergedForecasts.size > NumerologySpec.MAX_FORECASTS_RETAINED) {
+            val unresolved = mergedForecasts.filter { !it.resolved }
+            val resolved = mergedForecasts.filter { it.resolved }
+            val keep = (NumerologySpec.MAX_FORECASTS_RETAINED - unresolved.size)
+                .coerceAtLeast(NumerologySpec.MAX_FORECASTS_RETAINED / 2)
+            (unresolved + resolved.takeLast(keep)).sortedBy { it.createdAtMs }
+        } else mergedForecasts
         return DeepNumerologyArchive(signals, forecasts)
     }
 }
 
 /**
- * Deep Numerology: a standalone, causal, non-repainting numerical study.
+ * Deep Numerology V3: a standalone, causal, non-repainting numerical study.
  *
- * For every closed bar t the engine may use only bars 0..t:
- * - swing anchors become usable only on the bar that confirms them (lookback bars later);
- * - cycle context uses trailing windows ending at t;
- * - zones are clustered from the projections of enabled engines;
- * - a signal is confirmed at the close of bar t when price trades into a
- *   qualifying zone and closes back on the origin side;
- * - outcome resolution reads bars after t and never alters a confirmed signal.
+ * Layers (see [NumerologyIntelligence]):
+ * 1. discovery: projections from enabled engines on confirmed swing anchors;
+ * 2. adaptive clustering: ATR- and tick-aware clusters, matched to persistent
+ *    zone sessions with freshness, touch/rejection history, invalidation, expiry;
+ * 3. independent evidence: convergence counts evidence families, never
+ *    correlated engine formulas;
+ * 4. market context: trend, volatility, structure, sweep and session tags from
+ *    closed bars up to the decision bar;
+ * 5. price reaction: an explicit state machine ending in a closed-candle rule;
+ * 6. signal governor: per-zone and global limits, cooldown, ATR separation,
+ *    opposing-conflict block, zone reset re-entry and spread rejection;
+ * 7. statistical gate: net-of-cost evidence with block-bootstrap intervals;
+ * 8. archive: immutable first-shown records, persisted by the caller.
+ *
+ * For every closed bar t the engine uses only bars 0..t. A swing pivot at p is
+ * usable only on bar p + lookback. Cycle context is rebuilt on a fixed stride
+ * that depends only on t. The same scan produces the same records for a prefix
+ * and for the full series, for every bar inside the prefix.
  *
  * Same-bar ambiguity rule: when a later bar touches both the stop and the
  * target, the stop is taken (conservative). Expiry closes at the horizon close.
@@ -96,6 +116,9 @@ object DeepNumerologyEngine {
     const val MIN_CALIBRATION_SAMPLE = 10
     private const val MAX_PROJECTIONS = 260
     private const val MAX_WATCHES = 6
+    private const val MAX_SESSIONS = 80
+    private const val MAX_NEW_FORECASTS_PER_BAR = 2
+    private const val FRACTAL_STRIDE_MULTIPLIER = 4
     private val FIB_RETRACE = doubleArrayOf(0.236, 0.382, 0.5, 0.618, 0.786)
     private val FIB_EXTEND = doubleArrayOf(1.272, 1.618, 2.0, 2.618)
     // 36, 72 and 144 cells are the same angles as Square-of-Nine 90, 180 and 360 degrees,
@@ -107,8 +130,61 @@ object DeepNumerologyEngine {
 
     private data class Anchor(val bar: Int, val timeMs: Long, val price: Double, val kind: PivotKind)
 
-    private class ZoneSession(val zoneId: String, val firstBar: Int, var lastSeenBar: Int = firstBar, var forecastId: String? = null)
+    /** Persistent zone session. Its centre is fixed at discovery so the id and level never repaint. */
+    private class ZoneSession(
+        override val id: String,
+        val role: ZoneRole,
+        val center: Double,
+        halfWidth: Double,
+        val firstSeenBar: Int,
+        val firstSeenTimeMs: Long,
+    ) : ZoneSessionView {
+        var halfWidth: Double = halfWidth
+        var low: Double = center - halfWidth
+        var high: Double = center + halfWidth
+        var lastSeenBar: Int = firstSeenBar
+        var lastTouchedBar: Int = Int.MIN_VALUE
+        var touches: Int = 0
+        var rejections: Int = 0
+        var signals: Int = 0
+        var lastSignalBar: Int = Int.MIN_VALUE
+        override var resetReady: Boolean = false
+        var invalidated: Boolean = false
+        var expired: Boolean = false
+        var state: ZoneState = ZoneState.DISCOVERED
+        var stateReason: String = ""
+        var forecastId: String? = null
+        var lastEngines: Set<NumerologyEngine> = emptySet()
+        var lastProjections: List<NumerologyProjection> = emptyList()
+        var lastScore: Double = 0.0
+        var lastConvergence: Double = 0.0
+        var lastReliability: Double = 0.0
+        var lastPhaseAlignment: Double = 0.0
+        var lastStability: Double = 0.0
+        var lastFamilies: Int = 0
+        val terminal: Boolean get() = invalidated || expired
+    }
 
+    private data class ZoneCandidate(
+        val center: Double,
+        val halfSpread: Double,
+        val low: Double,
+        val high: Double,
+        val role: ZoneRole,
+        val engines: Set<NumerologyEngine>,
+        val families: Int,
+        val projections: List<NumerologyProjection>,
+        val convergence: Double,
+        val reliability: Double,
+        val phaseAlignment: Double,
+        val stability: Double,
+        val score: Double,
+    )
+
+    private class OpenSignal(val index: Int)
+    private class OpenForecast(val index: Int)
+
+    /** Online evidence counters used while the scan is still running. */
     private class ValidationCounters {
         private val n = NumerologyEngine.entries.size
         private val wins = IntArray(n)
@@ -117,17 +193,22 @@ object DeepNumerologyEngine {
         private val netSum = DoubleArray(n)
         private val grossProfit = DoubleArray(n)
         private val grossLoss = DoubleArray(n)
+        private val netValues = Array(n) { ArrayList<Double>() }
+        private val costsCovered = BooleanArray(n) { true }
 
         fun record(s: NumerologySignal) {
             if (s.outcome == SignalOutcome.UNRESOLVED || s.outcome == SignalOutcome.VOID) return
             val r = s.rNet ?: s.rGross ?: 0.0
+            val hasCost = s.spread + s.commission + s.slippage > 0.0
             for (e in s.engines) {
                 val i = e.ordinal
                 closed[i]++
                 netSum[i] += r
+                netValues[i] += r
                 if (r > 0.0) grossProfit[i] += r else if (r < 0.0) grossLoss[i] -= r
                 if (s.outcome == SignalOutcome.WIN) wins[i]++
                 if (s.outcome == SignalOutcome.LOSS) losses[i]++
+                if (!hasCost) costsCovered[i] = false
             }
         }
 
@@ -136,36 +217,19 @@ object DeepNumerologyEngine {
 
         fun gate(e: NumerologyEngine, cfg: DeepNumerologySettings): EvidenceGate {
             val i = e.ordinal
-            val binary = wins[i] + losses[i]
-            val w = NumerologyStats.wilson(wins[i], binary)
-            val meanNet = if (closed[i] > 0) netSum[i] / closed[i] else null
             val pf = if (grossLoss[i] > 0.0) grossProfit[i] / grossLoss[i] else null
-            val enabled = e in cfg.enabledEngines
-            val enough = closed[i] >= cfg.minSamplesForValidation && binary >= cfg.minSamplesForValidation
-            val validated = enabled && enough && w != null && w.first >= cfg.minWinRateLowerBound &&
-                meanNet != null && meanNet >= cfg.minExpectancyR
-            val reason = when {
-                !enabled -> "Disabled in settings"
-                closed[i] == 0 -> "Experimental: no resolved record yet (needs ${cfg.minSamplesForValidation})"
-                !enough -> "Experimental: ${closed[i]} resolved, needs ${cfg.minSamplesForValidation}"
-                w == null || w.first < cfg.minWinRateLowerBound ->
-                    "Experimental: win-rate lower bound ${"%.0f".format((w?.first ?: 0.0) * 100)}% below ${"%.0f".format(cfg.minWinRateLowerBound * 100)}%"
-                meanNet == null || meanNet < cfg.minExpectancyR -> "Experimental: net expectancy below threshold"
-                else -> "Validated on ${closed[i]} resolved records"
-            }
-            return EvidenceGate(
-                engine = e,
-                resolved = closed[i],
-                wins = wins[i],
-                losses = losses[i],
-                winRate = if (binary > 0) wins[i].toDouble() / binary else null,
-                wilsonLow = w?.first,
-                wilsonHigh = w?.second,
-                expectancyR = meanNet,
-                profitFactor = pf,
-                requiredSamples = cfg.minSamplesForValidation,
-                validated = validated,
-                reason = reason,
+            return NumerologyStats.evaluateGate(
+                NumerologyStats.GateInput(
+                    engine = e,
+                    enabled = e in cfg.enabledEngines,
+                    resolvedCount = closed[i],
+                    wins = wins[i],
+                    losses = losses[i],
+                    netRs = netValues[i],
+                    profitFactor = pf,
+                    costsCovered = closed[i] > 0 && costsCovered[i],
+                    cfg = cfg,
+                ),
             )
         }
     }
@@ -223,14 +287,58 @@ object DeepNumerologyEngine {
         val time = LongArray(n) { bars[it].timestamp }
         val atr = DoubleArray(n)
         val logClose = DoubleArray(n) { ln(close[it]) }
+        val ema20 = DoubleArray(n)
+        val ema50 = DoubleArray(n)
+        val atrMean100 = DoubleArray(n)
+        val priorHigh20 = DoubleArray(n)
+        val priorLow20 = DoubleArray(n)
+        val priorHigh20Before = DoubleArray(n)
+        val priorLow20Before = DoubleArray(n)
         var gaps = 0
+        val k20 = 2.0 / 21.0
+        val k50 = 2.0 / 51.0
+        var atrWindowSum = 0.0
         for (i in 0 until n) {
             val prevClose = if (i == 0) open[0] else close[i - 1]
             val tr = max(high[i], prevClose) - min(low[i], prevClose)
             atr[i] = if (i == 0) tr else atr[i - 1] + (tr - atr[i - 1]) / ATR_PERIOD
+            ema20[i] = if (i == 0) close[0] else close[i] * k20 + ema20[i - 1] * (1.0 - k20)
+            ema50[i] = if (i == 0) close[0] else close[i] * k50 + ema50[i - 1] * (1.0 - k50)
+            atrWindowSum += atr[i]
+            if (i >= 100) atrWindowSum -= atr[i - 100]
+            atrMean100[i] = if (i == 0) atr[0] else atrWindowSum / min(i + 1, 100).toDouble()
             if (i > 0) {
                 val dt = time[i] - time[i - 1]
                 if (dt > barMs + barMs / 2) gaps++
+                var hi = Double.NEGATIVE_INFINITY
+                var lo = Double.POSITIVE_INFINITY
+                for (j in max(0, i - 20) until i) {
+                    if (high[j] > hi) hi = high[j]
+                    if (low[j] < lo) lo = low[j]
+                }
+                priorHigh20[i] = hi
+                priorLow20[i] = lo
+                var hiB = Double.NaN
+                var loB = Double.NaN
+                val fromB = max(0, i - 40)
+                val toB = i - 20
+                if (toB > fromB) {
+                    var h2 = Double.NEGATIVE_INFINITY
+                    var l2 = Double.POSITIVE_INFINITY
+                    for (j in fromB until toB) {
+                        if (high[j] > h2) h2 = high[j]
+                        if (low[j] < l2) l2 = low[j]
+                    }
+                    hiB = h2
+                    loB = l2
+                }
+                priorHigh20Before[i] = hiB
+                priorLow20Before[i] = loB
+            } else {
+                priorHigh20[i] = high[0]
+                priorLow20[i] = low[0]
+                priorHigh20Before[i] = Double.NaN
+                priorLow20Before[i] = Double.NaN
             }
         }
         val enabled = cfg.enabledEngines
@@ -245,16 +353,22 @@ object DeepNumerologyEngine {
         val forecasts = ArrayList<NumerologyForecast>()
         val signalKeys = HashSet<String>()
         val forecastKeys = HashSet<String>()
-        val lastSignalBarByZone = HashMap<String, Int>()
-        val zoneFirstSeen = HashMap<String, Int>()
-        val sessions = HashMap<String, ZoneSession>()
+        val openSignals = ArrayList<OpenSignal>()
+        val openForecasts = ArrayList<OpenForecast>()
+        val sessions = LinkedHashMap<String, ZoneSession>()
+        val governor = SignalGovernor(cfg)
 
         var ctx = CycleContext()
         var ctxBar = -1_000_000
+        var lastFractal: FractalMath.Result? = null
+        var ctxStep = 0
         var lastZones: List<ResonanceZone> = emptyList()
         var lastProjections: List<NumerologyProjection> = emptyList()
+        var barSnap: Probabilities? = null
 
         for (t in 0 until n) {
+            // Probabilities are computed at most once per bar and only when a record needs them.
+            barSnap = null
             // 1. A swing pivot at p becomes known only on bar p + lookback.
             if (t >= 2 * lookback) {
                 val p = t - lookback
@@ -264,79 +378,175 @@ object DeepNumerologyEngine {
             }
 
             // 2. Causal cycle context, refreshed on a fixed stride that depends only on t.
-            // The condition must not know where the data ends, or a prefix of the series
-            // would rebuild zones on its last bar and could confirm a different signal.
+            // The fractal block is heavier, so it is refreshed every fourth context step.
+            // All conditions depend only on t, never on where the data ends.
             if (t >= 63 && t - ctxBar >= cfg.contextStride) {
-                ctx = computeContext(logClose, close, atr, t)
+                val needFractal = lastFractal == null || ctxStep % FRACTAL_STRIDE_MULTIPLIER == 0
+                val built = computeContextInternal(logClose, close, atr, t, if (needFractal) null else lastFractal)
+                ctx = built.first
+                lastFractal = built.second
                 ctxBar = t
+                ctxStep++
             }
 
-            // 3. Zones from anchors that are already confirmed at bar t.
+            // 3. Projections and adaptive clusters from anchors confirmed at or before bar t.
             val price = close[t]
             val barAtr = atr[t]
-            if (t >= 1 && barAtr > 0.0 && price > 0.0) {
-                val tick = if (cfg.tickSize > 0.0) cfg.tickSize else max(barAtr / 144.0, price * 1e-7)
+            val tick = if (t >= 1 && barAtr > 0.0 && price > 0.0) {
+                if (cfg.tickSize > 0.0) cfg.tickSize else max(barAtr / 144.0, price * 1e-7)
+            } else 0.0
+            if (t >= 1 && barAtr > 0.0 && tick > 0.0) {
                 lastProjections = buildProjections(anchors, t, price, barAtr, tick, cfg, enabled)
-                lastZones = clusterZones(lastProjections, t, price, barAtr, ctx, cfg, counters, zoneFirstSeen, scope)
+                val candidates = clusterCandidates(lastProjections, t, price, barAtr, tick, ctx, cfg, counters)
+                matchSessions(candidates, sessions, t, time[t], barAtr, tick, cfg, scope)
             } else {
                 lastProjections = emptyList()
-                lastZones = emptyList()
             }
 
             // 4. Resolve forecasts and signals that were created on an earlier bar.
+            // Only open records are visited, so the scan stays linear in the number of records.
             val closeTime = time[t] + barMs
-            for (i in forecasts.indices) {
-                val f = forecasts[i]
+            var fi = 0
+            while (fi < openForecasts.size) {
+                val idx = openForecasts[fi].index
+                val f = forecasts[idx]
                 if (!f.resolved && f.barIndex < t) {
-                    forecasts[i] = resolveForecast(f, t, closeTime, high[t], low[t], close[t])
+                    val r = resolveForecast(f, t, closeTime, high[t], low[t], close[t])
+                    if (r.resolved) {
+                        forecasts[idx] = r
+                        openForecasts.removeAt(fi)
+                        continue
+                    }
                 }
+                fi++
             }
-            for (i in signals.indices) {
-                val s = signals[i]
+            var si = 0
+            while (si < openSignals.size) {
+                val idx = openSignals[si].index
+                val s = signals[idx]
                 if (s.isOpen && s.barOpenTimeMs < time[t]) {
                     val r = resolveSignal(s, time[t], closeTime, high[t], low[t], open[t], close[t])
                     if (!r.isOpen) {
-                        signals[i] = r
+                        signals[idx] = r
                         counters.record(r)
+                        governor.onResolved(r, t)
+                        openSignals.removeAt(si)
+                        continue
                     }
                 }
+                si++
             }
 
-            // 5. Interactions, confirmations and zone forecasts on bar t.
-            val activeIds = lastZones.map { it.id }.toSet()
-            sessions.keys.retainAll(activeIds)
+            // 5. Zone lifecycle on bar t: touch, rejection, reset, invalidation and expiry.
+            val prevHigh = if (t > 0) high[t - 1] else high[t]
+            val prevLow = if (t > 0) low[t - 1] else low[t]
+            val invBuf = cfg.invalidateBufferAtr * barAtr
+            val resetDist = cfg.resetDistanceAtr * barAtr
+            val iterator = sessions.values.iterator()
+            while (iterator.hasNext()) {
+                val s = iterator.next()
+                if (s.terminal) {
+                    iterator.remove()
+                    continue
+                }
+                // A zone discovered on this bar starts at DISCOVERED/WATCHING: the discovery bar
+                // is not counted as a touch, so a touch always happens on a later closed bar.
+                if (s.firstSeenBar == t) {
+                    if (barAtr > 0.0 && abs(price - s.center) / barAtr <= 1.0) s.state = ZoneState.WATCHING
+                    continue
+                }
+                val touched = low[t] <= s.high && high[t] >= s.low
+                val closedBack = if (s.role == ZoneRole.SUPPORT) close[t] > s.high else close[t] < s.low
+                if (touched) {
+                    s.touches++
+                    s.lastTouchedBar = t
+                    if (closedBack) s.rejections++
+                    if (s.state.ordinal <= ZoneState.TOUCHED.ordinal) s.state = ZoneState.TOUCHED
+                }
+                if (s.signals > 0 && (close[t] > s.high + resetDist || close[t] < s.low - resetDist)) {
+                    s.resetReady = true
+                }
+                val broken = if (s.role == ZoneRole.SUPPORT) close[t] < s.low - invBuf else close[t] > s.high + invBuf
+                if (broken) {
+                    s.invalidated = true
+                    s.state = ZoneState.INVALIDATED
+                    s.stateReason = "closed beyond zone by ${"%.2f".format(cfg.invalidateBufferAtr)} ATR"
+                    iterator.remove()
+                    continue
+                }
+                val age = t - s.firstSeenBar
+                val untouchedTooLong = s.touches == 0 && age > cfg.zoneExpiryBars
+                val touchedTooLong = s.touches > 0 && t - s.lastTouchedBar > cfg.zoneExpiryBars
+                if (age > cfg.maxZoneAgeBars || untouchedTooLong || touchedTooLong) {
+                    s.expired = true
+                    s.state = ZoneState.EXPIRED
+                    s.stateReason = if (untouchedTooLong) "expired without a touch" else "expired after last touch"
+                    iterator.remove()
+                    continue
+                }
+                if (s.touches == 0 && s.state == ZoneState.DISCOVERED) {
+                    val dist = abs(price - s.center) / barAtr
+                    if (dist <= 1.0) s.state = ZoneState.WATCHING
+                }
+            }
+            while (sessions.size > MAX_SESSIONS) {
+                val oldest = sessions.values.minByOrNull { it.lastSeenBar } ?: break
+                oldest.expired = true
+                oldest.state = ZoneState.EXPIRED
+                oldest.stateReason = "session cap"
+                sessions.remove(oldest.id)
+            }
+
+            // 6. Signal confirmation and zone forecasts on bar t.
+            val ordered = sessions.values.filter { !it.terminal && it.lastEngines.isNotEmpty() }
+                .sortedByDescending { it.lastScore }
+                .take(MAX_ZONES)
             val signaledDirections = HashSet<SignalDirection>()
-            for (zone in lastZones) {
-                if (zone.score < cfg.minResonanceScore || zone.role == ZoneRole.NEUTRAL || zone.engines.isEmpty()) continue
-                val session = sessions.getOrPut(zone.id) { ZoneSession(zone.id, t) }
-                session.lastSeenBar = t
-                val touched = low[t] <= zone.high && high[t] >= zone.low
-                val direction = if (zone.role == ZoneRole.SUPPORT) SignalDirection.BUY else SignalDirection.SELL
-                val confirmed = if (direction == SignalDirection.BUY) touched && close[t] > zone.high else touched && close[t] < zone.low
-                if (confirmed && direction !in signaledDirections) {
-                    val lastBar = lastSignalBarByZone[zone.id]
-                    val cooling = lastBar != null && t - lastBar <= cfg.horizonBars
-                    val isOpen = signals.any { it.isOpen && it.zoneId == zone.id }
-                    if (!cooling && !isOpen) {
+            var newForecasts = 0
+            val activeOpen = openSignals.mapTo(ArrayList()) { signals[it.index] }
+            for (s in ordered) {
+                val direction = when (s.role) {
+                    ZoneRole.SUPPORT -> SignalDirection.BUY
+                    ZoneRole.RESISTANCE -> SignalDirection.SELL
+                    ZoneRole.NEUTRAL -> null
+                } ?: continue
+                val qualifying = s.lastScore >= cfg.minResonanceScore && s.touches >= 1
+                if (qualifying && t > s.firstSeenBar && direction !in signaledDirections) {
+                    val confirmed = PriceReaction.confirmed(
+                        rule = cfg.confirmationRule,
+                        direction = direction,
+                        zoneLow = s.low,
+                        zoneHigh = s.high,
+                        open = open[t],
+                        high = high[t],
+                        low = low[t],
+                        close = close[t],
+                        prevHigh = prevHigh,
+                        prevLow = prevLow,
+                        atr = barAtr,
+                    )
+                    if (confirmed) {
                         val buffer = cfg.stopBufferAtr * barAtr
                         val entry = close[t]
-                        val stop = if (direction == SignalDirection.BUY) min(zone.low, low[t]) - buffer else max(zone.high, high[t]) + buffer
+                        val stop = if (direction == SignalDirection.BUY) min(s.low, low[t]) - buffer else max(s.high, high[t]) + buffer
                         val risk = if (direction == SignalDirection.BUY) entry - stop else stop - entry
                         if (risk > 0.0 && risk.isFinite()) {
-                            val target = entry + direction.sign * cfg.targetR * risk
-                            val confirmationTimeMs = closeTime
-                            val expiry = confirmationTimeMs + horizonMs
-                            val validated = zone.engines.all { counters.gate(it, cfg).validated }
-                            val phase = if (validated) NumerologyPhase.VALIDATED_SIGNAL else NumerologyPhase.CONFIRMATION
-                            val signalId = "s|$symbol|$timeframeLabel|$confirmationTimeMs|${direction.name}"
-                            val kind = if (preferLiveKind && confirmationTimeMs >= lastBarCloseMs) RecordKind.LIVE else RecordKind.HISTORICAL_BACKTEST
-                            val snap = probabilities(forecasts, signals)
-                            val uncertainty = (zone.high - zone.low) / (2.0 * barAtr) + 0.25
-                            val forecastId = "fs|$signalId"
-                            if (signalId !in signalKeys) {
+                            val sessionView: ZoneSessionView = s
+                            val decision = governor.decide(sessionView, direction, t, barAtr, entry, activeOpen)
+                            if (decision.allowed && signalIdFor(symbol, timeframeLabel, closeTime, direction) !in signalKeys) {
+                                val target = entry + direction.sign * cfg.targetR * risk
+                                val confirmationTimeMs = closeTime
+                                val expiry = confirmationTimeMs + horizonMs
+                                val validated = s.lastEngines.all { counters.gate(it, cfg).validated }
+                                val phase = if (validated) NumerologyPhase.VALIDATED_SIGNAL else NumerologyPhase.CONFIRMATION
+                                val signalId = signalIdFor(symbol, timeframeLabel, confirmationTimeMs, direction)
+                                val kind = if (preferLiveKind && confirmationTimeMs >= lastBarCloseMs) RecordKind.LIVE else RecordKind.HISTORICAL_BACKTEST
+                                val snap = barSnap ?: probabilities(forecasts, signals).also { barSnap = it }
+                                val uncertainty = (s.high - s.low) / (2.0 * barAtr) + 0.25
+                                val forecastId = "fs|$signalId"
                                 if (forecastId !in forecastKeys) {
                                     forecastKeys += forecastId
-                                    forecasts += NumerologyForecast(
+                                    val paired = NumerologyForecast(
                                         id = forecastId,
                                         symbol = symbol,
                                         timeframe = timeframeLabel,
@@ -347,8 +557,8 @@ object DeepNumerologyEngine {
                                         zoneLow = min(entry, target),
                                         zoneHigh = max(entry, target),
                                         zoneCenter = target,
-                                        zoneScore = zone.score,
-                                        engines = zone.engines,
+                                        zoneScore = s.lastScore,
+                                        engines = s.lastEngines,
                                         directionBias = direction,
                                         intervalLow = min(entry, target),
                                         intervalHigh = max(entry, target),
@@ -359,29 +569,52 @@ object DeepNumerologyEngine {
                                         downReactionProbability = snap.down,
                                         continuationProbability = snap.continuation(direction),
                                         uncertaintyAtr = uncertainty,
-                                        supportingSample = snap.sample(direction, signals),
+                                        supportingSample = snap.sample(),
                                         formulaVersion = cfg.formulaVersion,
                                         parameterHash = hash,
                                         recordKind = kind,
                                     )
+                                    forecasts += paired
+                                    openForecasts += OpenForecast(forecasts.lastIndex)
                                 }
                                 signalKeys += signalId
-                                signals += NumerologySignal(
+                                val context = marketContext(t, high, low, close, time, barAtr, ema20, ema50, atrMean100, priorHigh20, priorLow20, priorHigh20Before, priorLow20Before)
+                                val features = LinkedHashMap<String, Double>()
+                                features.putAll(context.features())
+                                features["zoneScore"] = s.lastScore
+                                features["convergence"] = s.lastConvergence
+                                features["reliability"] = s.lastReliability
+                                features["phaseAlignment"] = s.lastPhaseAlignment
+                                features["stability"] = s.lastStability
+                                features["engines"] = s.lastEngines.size.toDouble()
+                                features["families"] = s.lastFamilies.toDouble()
+                                features["touches"] = s.touches.toDouble()
+                                features["rejections"] = s.rejections.toDouble()
+                                features["zoneAgeBars"] = (t - s.firstSeenBar).toDouble()
+                                features["atr"] = barAtr
+                                features["riskAtr"] = risk / barAtr
+                                features["costAtr"] = (cfg.spread + cfg.commission + cfg.slippage) / barAtr
+                                features["confirmationRule"] = cfg.confirmationRule.ordinal.toDouble()
+                                features["cycleLocking"] = ctx.cycleLocking
+                                features["scaleLocking"] = ctx.scaleLocking
+                                features["harmonicPeriod"] = ctx.harmonicPeriodBars ?: 0.0
+                                features["hurst"] = ctx.hurst ?: 0.0
+                                val created = NumerologySignal(
                                     id = signalId,
                                     symbol = symbol,
                                     timeframe = timeframeLabel,
                                     provider = provider,
                                     direction = direction,
-                                    zoneId = zone.id,
+                                    zoneId = s.id,
                                     barOpenTimeMs = time[t],
                                     confirmationTimeMs = confirmationTimeMs,
                                     dataCutoffMs = time[t],
-                                    anchorTimeUtcMs = zone.projections.maxOfOrNull { it.anchorTimeUtcMs } ?: 0L,
-                                    zoneLow = zone.low,
-                                    zoneHigh = zone.high,
-                                    zoneCenter = zone.center,
-                                    zoneScore = zone.score,
-                                    engines = zone.engines,
+                                    anchorTimeUtcMs = s.lastProjections.maxOfOrNull { it.anchorTimeUtcMs } ?: s.firstSeenTimeMs,
+                                    zoneLow = s.low,
+                                    zoneHigh = s.high,
+                                    zoneCenter = s.center,
+                                    zoneScore = s.lastScore,
+                                    engines = s.lastEngines,
                                     entry = entry,
                                     stop = stop,
                                     target = target,
@@ -394,83 +627,114 @@ object DeepNumerologyEngine {
                                     formulaVersion = cfg.formulaVersion,
                                     parameterHash = hash,
                                     forecastId = forecastId,
-                                    featureSnapshot = mapOf(
-                                        "zoneScore" to zone.score,
-                                        "convergence" to zone.convergence,
-                                        "reliability" to zone.reliability,
-                                        "phaseAlignment" to zone.phaseAlignment,
-                                        "stability" to zone.stability,
-                                        "engines" to zone.engines.size.toDouble(),
-                                        "atr" to barAtr,
-                                        "riskAtr" to risk / barAtr,
-                                        "cycleLocking" to ctx.cycleLocking,
-                                        "scaleLocking" to ctx.scaleLocking,
-                                        "harmonicPeriod" to (ctx.harmonicPeriodBars ?: 0.0),
-                                        "hurst" to (ctx.hurst ?: 0.0),
-                                    ),
+                                    featureSnapshot = features,
                                     recordKind = kind,
-                                    dataQuality = "gaps=$gaps",
+                                    dataQuality = "gaps=$gaps;context=${context.trend.label}/${context.volatility.label}/${context.session.label}",
                                     outcome = SignalOutcome.UNRESOLVED,
                                     phase = phase,
+                                    discoveryTimeMs = s.firstSeenTimeMs,
+                                    slippage = cfg.slippage,
                                 )
+                                signals += created
+                                openSignals += OpenSignal(signals.lastIndex)
+                                activeOpen += created
                                 signaledDirections += direction
-                                lastSignalBarByZone[zone.id] = t
+                                s.signals++
+                                s.lastSignalBar = t
+                                s.resetReady = false
+                                s.state = if (validated) ZoneState.VALIDATED else ZoneState.TRIGGERED
+                                s.stateReason = "signal emitted"
+                            } else if (!decision.allowed) {
+                                s.state = if (decision.reason == "opposing_open") ZoneState.CONFLICTED else ZoneState.REJECTED
+                                s.stateReason = decision.reason
                             }
                         }
                     }
                 }
+                // Zone forecasts before confirmation: one per zone session, near price, bounded per bar.
+                if (qualifying && s.forecastId == null && newForecasts < MAX_NEW_FORECASTS_PER_BAR &&
+                    t > s.firstSeenBar && abs(price - s.center) <= 2.0 * barAtr
+                ) {
+                    val id = "f|$symbol|$timeframeLabel|${s.id}|$closeTime"
+                    if (id !in forecastKeys) {
+                        val kind = if (preferLiveKind && closeTime >= lastBarCloseMs) RecordKind.LIVE else RecordKind.HISTORICAL_BACKTEST
+                        val snap = barSnap ?: probabilities(forecasts, signals).also { barSnap = it }
+                        forecastKeys += id
+                        forecasts += NumerologyForecast(
+                            id = id,
+                            symbol = symbol,
+                            timeframe = timeframeLabel,
+                            provider = provider,
+                            createdAtMs = closeTime,
+                            dataCutoffMs = time[t],
+                            barIndex = t,
+                            zoneLow = s.low,
+                            zoneHigh = s.high,
+                            zoneCenter = s.center,
+                            zoneScore = s.lastScore,
+                            engines = s.lastEngines,
+                            directionBias = direction,
+                            intervalLow = s.low,
+                            intervalHigh = s.high,
+                            earliestInteractionMs = closeTime,
+                            latestInteractionMs = closeTime + horizonMs,
+                            interactionProbability = snap.interaction,
+                            upReactionProbability = snap.up,
+                            downReactionProbability = snap.down,
+                            continuationProbability = snap.continuation(direction),
+                            uncertaintyAtr = (s.high - s.low) / (2.0 * barAtr) + 0.25,
+                            supportingSample = snap.sample(),
+                            formulaVersion = cfg.formulaVersion,
+                            parameterHash = hash,
+                            recordKind = kind,
+                        )
+                        openForecasts += OpenForecast(forecasts.lastIndex)
+                        s.forecastId = id
+                        newForecasts++
+                    }
+                }
             }
-            // Zone forecasts before confirmation: one per zone session, only while price is near.
-            for (zone in lastZones) {
-                if (zone.score < cfg.minResonanceScore || zone.role == ZoneRole.NEUTRAL) continue
-                val session = sessions[zone.id] ?: continue
-                if (session.forecastId != null) continue
-                if (abs(price - zone.center) > 2.0 * barAtr) continue
-                val direction = if (zone.role == ZoneRole.SUPPORT) SignalDirection.BUY else SignalDirection.SELL
-                val id = "f|$symbol|$timeframeLabel|${zone.id}|$closeTime"
-                if (id in forecastKeys) continue
-                val kind = if (preferLiveKind && closeTime >= lastBarCloseMs) RecordKind.LIVE else RecordKind.HISTORICAL_BACKTEST
-                val snap = probabilities(forecasts, signals)
-                forecastKeys += id
-                forecasts += NumerologyForecast(
-                    id = id,
-                    symbol = symbol,
-                    timeframe = timeframeLabel,
-                    provider = provider,
-                    createdAtMs = closeTime,
-                    dataCutoffMs = time[t],
-                    barIndex = t,
-                    zoneLow = zone.low,
-                    zoneHigh = zone.high,
-                    zoneCenter = zone.center,
-                    zoneScore = zone.score,
-                    engines = zone.engines,
-                    directionBias = direction,
-                    intervalLow = zone.low,
-                    intervalHigh = zone.high,
-                    earliestInteractionMs = closeTime,
-                    latestInteractionMs = closeTime + horizonMs,
-                    interactionProbability = snap.interaction,
-                    upReactionProbability = snap.up,
-                    downReactionProbability = snap.down,
-                    continuationProbability = snap.continuation(direction),
-                    uncertaintyAtr = (zone.high - zone.low) / (2.0 * barAtr) + 0.25,
-                    supportingSample = snap.sample(direction, signals),
-                    formulaVersion = cfg.formulaVersion,
-                    parameterHash = hash,
-                    recordKind = kind,
+
+            // 7. Reporting zones at bar t.
+            lastZones = sessions.values
+                .filter { !it.terminal && it.lastEngines.isNotEmpty() }
+                .sortedByDescending { it.lastScore }
+                .take(MAX_ZONES)
+                .map { s ->
+                val age = t - s.firstSeenBar
+                val freshness = ResonanceScoring.freshness(if (s.touches > 0) t - s.lastTouchedBar else age)
+                ResonanceZone(
+                    id = s.id,
+                    low = s.low,
+                    high = s.high,
+                    center = s.center,
+                    role = s.role,
+                    projections = s.lastProjections,
+                    engines = s.lastEngines,
+                    score = s.lastScore,
+                    convergence = s.lastConvergence,
+                    reliability = s.lastReliability,
+                    phaseAlignment = s.lastPhaseAlignment,
+                    stability = s.lastStability,
+                    firstSeenBar = s.firstSeenBar,
+                    active = !s.terminal,
+                    independentFamilies = s.lastFamilies,
+                    freshness = freshness,
+                    ageBars = age,
+                    touches = s.touches,
+                    rejections = s.rejections,
+                    state = s.state,
+                    stateReason = s.stateReason,
                 )
-                session.forecastId = id
             }
         }
 
-        // 6. Live watches, cycle windows, engine contributions and gate status at the newest bar.
-        // Reporting uses a fresh context at the newest bar; it does not change any scan decision.
+        // 8. Live state, gates and archive at the newest bar.
         val outCtx = if (ctxBar == n - 1) ctx else computeContext(logClose, close, atr, n - 1)
         val lastPrice = close[n - 1]
         val lastAtr = atr[n - 1].takeIf { it > 0.0 } ?: 1e-12
         val watches = lastZones
-            .filter { it.score >= cfg.minResonanceScore && it.role != ZoneRole.NEUTRAL }
+            .filter { it.active && it.score >= cfg.minResonanceScore && it.role != ZoneRole.NEUTRAL }
             .take(MAX_WATCHES)
             .map { zone ->
                 val overlaps = low[n - 1] <= zone.high && high[n - 1] >= zone.low
@@ -481,7 +745,9 @@ object DeepNumerologyEngine {
                     else -> NumerologyPhase.PROJECTED
                 }
                 val session = sessions[zone.id]
-                val left = if (session != null) (cfg.horizonBars - (n - 1 - session.firstBar)).coerceAtLeast(1) else cfg.horizonBars
+                val left = if (session != null && session.touches > 0) {
+                    (cfg.zoneExpiryBars - (n - 1 - session.lastTouchedBar)).coerceAtLeast(1)
+                } else cfg.zoneExpiryBars
                 ZoneWatch(
                     zoneId = zone.id,
                     role = zone.role,
@@ -497,7 +763,9 @@ object DeepNumerologyEngine {
                 )
             }
         val cycleWindows = cycleWindows(outCtx, n - 1)
-        val gates = NumerologyEngine.inferenceEngines.associateWith { counters.gate(it, cfg) }
+        val freshArchive = DeepNumerologyArchive(signals, forecasts)
+        val merged = NumerologyArchive.merge(previous, freshArchive)
+        val gates = NumerologyStats.gates(merged.signals, cfg)
         val contributions = NumerologyEngine.entries.map { engine ->
             val readiness = when {
                 engine.isResearch -> if (cfg.researchEnabled) EngineReadiness.EXPERIMENTAL else EngineReadiness.DISABLED
@@ -516,8 +784,6 @@ object DeepNumerologyEngine {
             )
         }
         val ablation = lastZones.firstOrNull()?.let { NumerologyValidation.ablation(it) }.orEmpty()
-        val freshArchive = DeepNumerologyArchive(signals, forecasts)
-        val merged = NumerologyArchive.merge(previous, freshArchive)
         val validatedAtLast = signals.any { it.confirmationTimeMs == lastBarCloseMs && it.validatedAtCreation }
         val bestGate = gates.values.maxByOrNull { it.resolved }
         val noSignalReason = when {
@@ -542,8 +808,12 @@ object DeepNumerologyEngine {
             ablation = ablation,
             research = research,
             noSignalReason = noSignalReason,
+            governor = governor.stats(),
         )
     }
+
+    private fun signalIdFor(symbol: String, timeframeLabel: String, confirmationTimeMs: Long, direction: SignalDirection): String =
+        "s|$symbol|$timeframeLabel|$confirmationTimeMs|${direction.name}"
 
     // ---- Causal state helpers ----
 
@@ -563,6 +833,33 @@ object DeepNumerologyEngine {
             if (p + k < high.size && high[p + k] > v) return false
         }
         return true
+    }
+
+    private fun marketContext(
+        t: Int,
+        high: DoubleArray,
+        low: DoubleArray,
+        close: DoubleArray,
+        time: LongArray,
+        atr: Double,
+        ema20: DoubleArray,
+        ema50: DoubleArray,
+        atrMean100: DoubleArray,
+        priorHigh20: DoubleArray,
+        priorLow20: DoubleArray,
+        priorHigh20Before: DoubleArray,
+        priorLow20Before: DoubleArray,
+    ): MarketContext {
+        val hour = floor((time[t] % 86_400_000L) / 3_600_000.0).toInt().coerceIn(0, 23)
+        return MarketContext(
+            trend = MarketContextEngine.trend(ema20[t], ema50[t], ema20[(t - 5).coerceAtLeast(0)], atr),
+            volatility = MarketContextEngine.volatility(atr, atrMean100[t]),
+            structure = MarketContextEngine.structure(close[t], priorHigh20[t], priorLow20[t], priorHigh20Before[t], priorLow20Before[t]),
+            liquiditySweep = MarketContextEngine.sweep(high[t], low[t], close[t], priorHigh20[t], priorLow20[t]),
+            session = MarketContextEngine.session(hour),
+            htfAligned = null,
+            atrToPrice = if (close[t] > 0.0) atr / close[t] else 0.0,
+        )
     }
 
     internal fun resolveSignal(
@@ -639,9 +936,16 @@ object DeepNumerologyEngine {
         private val closedSignalsByDirection: Map<SignalDirection, Int>,
     ) {
         fun continuation(dir: SignalDirection): Double? = continuationByDirection[dir]
-        fun sample(dir: SignalDirection, all: List<NumerologySignal>): Int {
-            val closedAll = all.count { it.outcome != SignalOutcome.UNRESOLVED && it.outcome != SignalOutcome.VOID }
-            return resolvedForecasts + (closedSignalsByDirection[dir] ?: 0) + closedAll
+
+        /**
+         * The sample that supports the displayed probability. It is the number
+         * of resolved forecasts for interaction/up/down, and the number of
+         * closed signals for the direction for continuation. Never a sum of
+         * overlapping sets.
+         */
+        fun sample(): Int {
+            val cont = closedSignalsByDirection.values.maxOrNull() ?: 0
+            return max(resolvedForecasts, cont)
         }
     }
 
@@ -673,12 +977,13 @@ object DeepNumerologyEngine {
     ): List<NumerologyProjection> {
         if (anchors.isEmpty() || atr <= 0.0 || tick <= 0.0) return emptyList()
         val out = ArrayList<NumerologyProjection>()
-        val seen = HashSet<String>()
+        // Long key (tick bucket << 6 | engine ordinal) avoids a String allocation per projection.
+        val seen = HashSet<Long>()
         fun add(raw: Double?, engine: NumerologyEngine, anchorTimeMs: Long, label: String) {
             if (raw == null || !raw.isFinite() || raw <= 0.0) return
             val p = roundToTick(raw, tick)
             if (!p.isFinite() || p <= 0.0) return
-            val key = "${engine.id}|${Math.round(p / tick)}"
+            val key = (Math.round(p / tick) shl 6) or engine.ordinal.toLong()
             if (!seen.add(key)) return
             if (out.size < MAX_PROJECTIONS) out += NumerologyProjection(p, engine, anchorTimeMs, label, p > price)
         }
@@ -735,6 +1040,8 @@ object DeepNumerologyEngine {
                     k += step
                     scanned++
                     if (k <= 0L) break
+                    // Digital root in {3, 6, 9} is exactly a positive multiple of 3.
+                    if (k % 3L != 0L) continue
                     val dr = DigitalRoot.of(k)
                     if (dr == 3 || dr == 6 || dr == 9) {
                         add(k * tick, NumerologyEngine.DIGITAL_ROOT, a.timeMs, "DR $dr")
@@ -791,19 +1098,24 @@ object DeepNumerologyEngine {
     private fun angleLabel(angle: Double): String =
         if (angle == Math.rint(angle)) angle.toInt().toString() else angle.toString()
 
-    private fun clusterZones(
+    /**
+     * Adaptive clustering. The tolerance is ATR-normalised, never smaller than
+     * two ticks, and projections join a cluster while the whole cluster stays
+     * within twice the tolerance. A cluster needs [MIN_ENGINES_PER_ZONE] engines
+     * and [DeepNumerologySettings.minFamiliesPerZone] independent families.
+     */
+    private fun clusterCandidates(
         projections: List<NumerologyProjection>,
         t: Int,
         price: Double,
         atr: Double,
+        tick: Double,
         ctx: CycleContext,
         cfg: DeepNumerologySettings,
         counters: ValidationCounters,
-        firstSeen: MutableMap<String, Int>,
-        scope: String,
-    ): List<ResonanceZone> {
-        if (projections.size < MIN_ENGINES_PER_ZONE || atr <= 0.0) return emptyList()
-        val tol = cfg.zoneToleranceAtr * atr
+    ): List<ZoneCandidate> {
+        if (projections.size < MIN_ENGINES_PER_ZONE || atr <= 0.0 || tick <= 0.0) return emptyList()
+        val tol = max(cfg.zoneToleranceAtr * atr, tick * 2.0)
         if (!tol.isFinite() || tol <= 0.0) return emptyList()
         val sorted = projections.sortedBy { it.price }
         val clusters = ArrayList<MutableList<NumerologyProjection>>()
@@ -812,10 +1124,12 @@ object DeepNumerologyEngine {
             if (last != null && p.price - last.first().price <= 2.0 * tol) last += p else clusters += mutableListOf(p)
         }
         val phase = ResonanceScoring.phaseAlignment(ctx.phaseAligned, ctx.cycleLocking, ctx.scaleLocking)
-        val out = ArrayList<ResonanceZone>()
+        val out = ArrayList<ZoneCandidate>()
         for (cluster in clusters) {
             val engines = cluster.map { it.engine }.toSet()
             if (engines.size < MIN_ENGINES_PER_ZONE) continue
+            val families = independentFamilies(engines)
+            if (families < cfg.minFamiliesPerZone) continue
             val minP = cluster.first().price
             val maxP = cluster.last().price
             val center = (minP + maxP) / 2.0
@@ -825,7 +1139,7 @@ object DeepNumerologyEngine {
                 center > price + tol * 0.25 -> ZoneRole.RESISTANCE
                 else -> ZoneRole.NEUTRAL
             }
-            val convergence = ResonanceScoring.convergence(engines.size)
+            val convergence = ResonanceScoring.convergenceFamilies(families)
             val reliability = engines.map { counters.reliability(it) }.average().coerceIn(0.0, 1.0)
             val stability = ResonanceScoring.clusterStability(halfSpread / atr, cfg.zoneToleranceAtr)
             val score = ResonanceScoring.score(convergence, reliability, phase, stability)
@@ -833,35 +1147,85 @@ object DeepNumerologyEngine {
             val low = center - half
             val high = center + half
             if (low <= 0.0 || high <= low) continue
-            val q = Math.round(center / tol)
-            val id = "z" + DeepNumerologySettings.fnvHex("$scope|${role.name}|$q")
-            val first = firstSeen.getOrPut(id) { t }
-            out += ResonanceZone(
-                id = id,
+            out += ZoneCandidate(
+                center = center,
+                halfSpread = halfSpread,
                 low = low,
                 high = high,
-                center = center,
                 role = role,
-                projections = cluster,
                 engines = engines,
-                score = score,
+                families = families,
+                projections = cluster,
                 convergence = convergence,
                 reliability = reliability,
                 phaseAlignment = phase,
                 stability = stability,
-                firstSeenBar = first,
-                active = true,
+                score = score,
             )
         }
         return out.sortedByDescending { it.score }.take(MAX_ZONES)
     }
 
+    /** Matches clusters to persistent sessions or opens a new one with a deterministic id. */
+    private fun matchSessions(
+        candidates: List<ZoneCandidate>,
+        sessions: LinkedHashMap<String, ZoneSession>,
+        t: Int,
+        firstSeenTimeMs: Long,
+        atr: Double,
+        tick: Double,
+        cfg: DeepNumerologySettings,
+        scope: String,
+    ) {
+        val tol = max(cfg.zoneToleranceAtr * atr, tick * 2.0)
+        val matched = HashSet<String>()
+        for (c in candidates) {
+            val match = sessions.values
+                .filter { !it.terminal && it.id !in matched && it.role == c.role && abs(c.center - it.center) <= max(tol, it.halfWidth + 2.0 * tick) }
+                .minByOrNull { abs(c.center - it.center) }
+            val session = if (match != null) {
+                matched += match.id
+                match
+            } else {
+                var id = "z" + DeepNumerologySettings.fnvHex("$scope|${c.role.name}|$t|${Math.round(c.center / (2.0 * tol))}")
+                var k = 1
+                while (sessions.containsKey(id)) {
+                    id = "z" + DeepNumerologySettings.fnvHex("$scope|${c.role.name}|$t|${Math.round(c.center / (2.0 * tol))}|$k")
+                    k++
+                }
+                ZoneSession(id, c.role, c.center, max(tol, c.halfSpread), t, firstSeenTimeMs).also { sessions[id] = it }
+            }
+            val newHalf = max(session.halfWidth, max(tol, c.halfSpread))
+            session.halfWidth = newHalf
+            session.low = session.center - newHalf
+            session.high = session.center + newHalf
+            session.lastSeenBar = t
+            session.lastEngines = c.engines
+            session.lastProjections = c.projections
+            session.lastFamilies = c.families
+            session.lastConvergence = c.convergence
+            session.lastReliability = c.reliability
+            session.lastPhaseAlignment = c.phaseAlignment
+            session.lastStability = c.stability
+            session.lastScore = c.score
+        }
+    }
+
     // ---- Cycle context ----
 
-    internal fun computeContext(logClose: DoubleArray, close: DoubleArray, atr: DoubleArray, t: Int): CycleContext {
+    internal fun computeContext(logClose: DoubleArray, close: DoubleArray, atr: DoubleArray, t: Int): CycleContext =
+        computeContextInternal(logClose, close, atr, t, null).first
+
+    private fun computeContextInternal(
+        logClose: DoubleArray,
+        close: DoubleArray,
+        atr: DoubleArray,
+        t: Int,
+        cachedFractal: FractalMath.Result?,
+    ): Pair<CycleContext, FractalMath.Result?> {
         val from = max(0, t - 511)
         val len = t - from + 1
-        if (len < 64) return CycleContext(atr = atr.getOrElse(t) { 0.0 })
+        if (len < 64) return CycleContext(atr = atr.getOrElse(t) { 0.0 }) to cachedFractal
         val logs = DoubleArray(len) { logClose[from + it] }
         val rets = DoubleArray(len - 1) { i ->
             val a = close[from + i]
@@ -871,7 +1235,7 @@ object DeepNumerologyEngine {
         val harmonic = HarmonicResonance.analyse(logs)
         val spectrum = FourierEngine.spectrum(logs)
         val wavelet = WaveletEngine.analyse(rets, 4)
-        val fractal = if (len >= 64) FractalMath.analyse(logs, rets) else FractalMath.Result(null, null, null, null, 0.0)
+        val fractal = if (len >= 64) cachedFractal ?: FractalMath.analyse(logs, rets) else FractalMath.Result(null, null, null, null, 0.0)
         val period = harmonic?.fundamentalPeriodBars ?: spectrum?.dominantPeriodBars
         val phase = PhaseSync.analyse(logs, period)
         return CycleContext(
@@ -898,7 +1262,7 @@ object DeepNumerologyEngine {
             pricePhaseRad = phase.pricePhaseRad,
             cyclePhaseRad = phase.cyclePhaseRad,
             atr = atr.getOrElse(t) { 0.0 },
-        )
+        ) to fractal
     }
 
     private fun cycleWindows(ctx: CycleContext, lastBar: Int): List<CycleWindow> {

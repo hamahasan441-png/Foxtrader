@@ -180,6 +180,7 @@ fun CandleChart(
     sweepModes: Set<com.foxtrader.app.domain.usecase.sweephunter.SweepMode> = emptySet(),
     deepNumerologyAnalysis: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyAnalysis? = null,
     deepNumerologySettings: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings? = null,
+    deepNumerologyActionable: Boolean = true,
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -814,6 +815,7 @@ fun CandleChart(
                     cw = cw,
                     ch = ch,
                     labelPaint = amdLabelPaint,
+                    dataActionable = deepNumerologyActionable,
                 )
             }
         }

@@ -29,7 +29,7 @@ object DeepNumerologyCodec {
         enc(s.formulaVersion), enc(s.parameterHash), enc(s.forecastId),
         s.outcome.name, s.phase.name, s.resolvedAtMs?.toString().orEmpty(), s.exitPrice?.toString().orEmpty(),
         s.rGross?.toString().orEmpty(), s.rNet?.toString().orEmpty(), enc(s.recordKind.name), enc(s.dataQuality),
-        encodeMap(s.featureSnapshot),
+        encodeMap(s.featureSnapshot), s.discoveryTimeMs.toString(), s.slippage.toString(),
     ).joinToString("|")
 
     fun decodeSignal(line: String): NumerologySignal? = runCatching {
@@ -73,6 +73,8 @@ object DeepNumerologyCodec {
         val recordKind = RecordKind.valueOf(dec(next()))
         val quality = dec(next())
         val features = decodeMap(next())
+        val discoveryTimeMs = if (i < p.size) next().toLongOrNull() ?: 0L else 0L
+        val slippage = if (i < p.size) next().toDoubleOrNull() ?: 0.0 else 0.0
         NumerologySignal(
             id = id,
             symbol = symbol,
@@ -110,6 +112,8 @@ object DeepNumerologyCodec {
             exitPrice = exit,
             rGross = rGross,
             rNet = rNet,
+            discoveryTimeMs = discoveryTimeMs,
+            slippage = slippage,
         )
     }.getOrNull()
 
@@ -211,6 +215,12 @@ object DeepNumerologyCodec {
             b.maxPopulation.toString(), b.maxGenerations.toString(), b.maxEvaluations.toString(), b.maxTimeMs.toString(),
             b.maxDatasetBars.toString(), b.maxRunsPerSession.toString(), b.seed.toString(),
             cfg.enabledEngines.joinToString(",") { it.name }, enc(cfg.formulaVersion),
+            cfg.slippage.toString(), cfg.confirmationRule.name, cfg.cooldownBars.toString(),
+            cfg.lossCooldownMultiplier.toString(), cfg.minSignalSeparationBars.toString(),
+            cfg.minSignalSeparationAtr.toString(), cfg.resetDistanceAtr.toString(), cfg.maxOpenSignals.toString(),
+            cfg.allowHedge.toString(), cfg.maxZoneAgeBars.toString(), cfg.zoneExpiryBars.toString(),
+            cfg.invalidateBufferAtr.toString(), cfg.minFamiliesPerZone.toString(), cfg.maxSpreadAtr.toString(),
+            cfg.requireCosts.toString(),
         ).joinToString("|")
     }
 
@@ -254,6 +264,22 @@ object DeepNumerologyCodec {
                 NumerologyEngine.entries.firstOrNull { it.name == name }
             }.toSet()
             val version = dec(next())
+            fun opt(offset: Int): String? = p.getOrNull(i + offset)
+            val slippage = opt(0)?.toDoubleOrNull() ?: 0.0
+            val confirmation = opt(1)?.let { runCatching { ConfirmationRule.valueOf(it) }.getOrNull() } ?: ConfirmationRule.REJECTION
+            val cooldown = opt(2)?.toIntOrNull() ?: 0
+            val lossMult = opt(3)?.toDoubleOrNull() ?: 1.5
+            val sepBars = opt(4)?.toIntOrNull() ?: 2
+            val sepAtr = opt(5)?.toDoubleOrNull() ?: 0.35
+            val resetAtr = opt(6)?.toDoubleOrNull() ?: 0.5
+            val maxOpen = opt(7)?.toIntOrNull() ?: 2
+            val hedge = opt(8)?.toBoolean() ?: false
+            val maxAge = opt(9)?.toIntOrNull() ?: 96
+            val expiry = opt(10)?.toIntOrNull() ?: 48
+            val invBuf = opt(11)?.toDoubleOrNull() ?: 0.35
+            val minFam = opt(12)?.toIntOrNull() ?: 2
+            val maxSpread = opt(13)?.toDoubleOrNull() ?: 0.15
+            val reqCosts = opt(14)?.toBoolean() ?: true
             DeepNumerologySettings(
                 enabled = enabled,
                 displayMode = mode,
@@ -278,6 +304,21 @@ object DeepNumerologyCodec {
                 budget = budget,
                 enabledEngines = engines.ifEmpty { NumerologyEngine.defaultEnabled },
                 formulaVersion = version.ifBlank { NumerologySpec.FORMULA_VERSION },
+                slippage = slippage,
+                confirmationRule = confirmation,
+                cooldownBars = cooldown,
+                lossCooldownMultiplier = lossMult,
+                minSignalSeparationBars = sepBars,
+                minSignalSeparationAtr = sepAtr,
+                resetDistanceAtr = resetAtr,
+                maxOpenSignals = maxOpen,
+                allowHedge = hedge,
+                maxZoneAgeBars = maxAge,
+                zoneExpiryBars = expiry,
+                invalidateBufferAtr = invBuf,
+                minFamiliesPerZone = minFam,
+                maxSpreadAtr = maxSpread,
+                requireCosts = reqCosts,
             ).sanitized()
         }.getOrElse { DeepNumerologySettings() }
     }

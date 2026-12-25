@@ -519,6 +519,7 @@ fun ChartScreen(
                             sweepModes = sweepModes,
                             deepNumerologyAnalysis = deepForChart?.analysis,
                             deepNumerologySettings = deepSettings,
+                            deepNumerologyActionable = deepForChart?.actionable == true,
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
                             autoFibLevels = state.autoFibLevels,

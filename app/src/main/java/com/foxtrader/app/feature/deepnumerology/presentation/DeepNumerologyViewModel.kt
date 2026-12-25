@@ -12,6 +12,7 @@ import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyArchive
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyEngine
 import com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings
 import com.foxtrader.app.domain.usecase.deepnumerology.NumerologyResearch
+import com.foxtrader.app.domain.usecase.deepnumerology.NumerologyResearchLoop
 import com.foxtrader.app.domain.usecase.deepnumerology.NumerologySpec
 import com.foxtrader.app.domain.usecase.deepnumerology.ResearchReport
 import com.foxtrader.app.domain.usecase.preferences.AppPreferences
@@ -41,14 +42,23 @@ data class DeepNumerologyState(
     val researchRuns: Int = 0,
     /** Length of one bar of the analysed timeframe, in milliseconds. */
     val barMs: Long = 0L,
-)
+) {
+    /** True only while the feed reports LIVE data; stale or cached data never shows actionable signals. */
+    val actionable: Boolean get() = source.actionable && source.error == null
+}
 
 /**
  * Loads closed candles of the chart's symbol and timeframe, runs the Deep
- * Numerology scan on them while the study is on, and stores every record.
- * Research (engines 19 and 20) runs on the IO dispatcher only when enabled,
- * inside its budget, and never feeds live signals. Signals only: nothing here
- * can place an order or send an alert.
+ * Numerology V3 scan on them while the study is on, and stores every record.
+ *
+ * - The feed reports the freshness state before the scan, so a scan of stale
+ *   data is never tagged LIVE.
+ * - The archive is parsed once per symbol/timeframe/provider run and written
+ *   only when its content key changes (no full-file rewrite on every bar).
+ * - Research (engines 19 and 20) runs on the IO dispatcher only when enabled,
+ *   inside its budget, and never feeds live signals. Rejected candidates are
+ *   added to the persistent Negative Knowledge Registry.
+ * Signals only: nothing here can place an order or send an alert.
  */
 @HiltViewModel
 class DeepNumerologyViewModel
@@ -111,12 +121,14 @@ class DeepNumerologyViewModel
             _state.value = DeepNumerologyState(symbol = symbol, timeframe = tf, research = cachedResearch, barMs = barMs)
             val feed = ClosedCandleFeed(repository, symbol, timeframe, NumerologySpec.MAX_BARS)
             val lock = Mutex()
+            // Loaded once per run; later scans merge into memory and only write when something changed.
+            var previousArchive = storage.load(symbol, tf, provider)
+            var lastSavedArchiveKey: String? = null
 
             suspend fun analyseNow() = lock.withLock {
                 val candles = feed.candles
                 if (candles.size < NumerologySpec.MIN_BARS) return@withLock
                 val cfg = storage.settings.value.sanitized()
-                val previous = storage.load(symbol, tf, provider)
                 if (researchReset) {
                     researchReset = false
                     lastResearchKey = null
@@ -133,12 +145,18 @@ class DeepNumerologyViewModel
                         lastResearchKey = researchKey
                         researchRuns++
                         storage.saveResearch(symbol, tf, provider, research)
+                        val registry = NumerologyResearchLoop.registerRejected(
+                            research,
+                            storage.loadNegativeKnowledge(symbol, tf, provider),
+                        )
+                        storage.saveNegativeKnowledge(symbol, tf, provider, registry)
                     }
                 } else if (!cfg.researchEnabled) {
                     research = null
                     lastResearchKey = null
                 }
                 val researchNow = research
+                val liveActionable = _state.value.actionable
                 val analysis = DeepNumerologyEngine.analyse(
                     symbol = symbol,
                     timeframeLabel = tf,
@@ -146,11 +164,18 @@ class DeepNumerologyViewModel
                     candles = candles,
                     barMs = barMs,
                     settings = cfg,
-                    previous = previous,
-                    preferLiveKind = true,
+                    previous = previousArchive,
+                    // Stale or cached data can only add historical records, never LIVE ones.
+                    preferLiveKind = liveActionable,
                     research = researchNow,
                 )
-                storage.save(symbol, tf, provider, DeepNumerologyArchive(analysis.signals, analysis.forecasts))
+                val merged = DeepNumerologyArchive(analysis.signals, analysis.forecasts)
+                previousArchive = merged
+                val archiveKey = archiveKey(merged)
+                if (archiveKey != lastSavedArchiveKey) {
+                    storage.save(symbol, tf, provider, merged)
+                    lastSavedArchiveKey = archiveKey
+                }
                 _state.update { it.copy(analysis = analysis, research = researchNow, researchRuns = researchRuns) }
             }
 
@@ -158,6 +183,16 @@ class DeepNumerologyViewModel
             // A settings change recomputes from the cached candles at once.
             launch { storage.settings.drop(1).collectLatest { analyseNow() } }
             launch { researchTrigger.drop(1).collectLatest { analyseNow() } }
+        }
+
+        private fun archiveKey(archive: DeepNumerologyArchive): String {
+            val lastSignal = archive.signals.lastOrNull()
+            val open = archive.signals.count { it.isOpen }
+            val lastForecast = archive.forecasts.lastOrNull()
+            return listOf(
+                archive.signals.size, open, lastSignal?.id, lastSignal?.outcome, lastSignal?.resolvedAtMs,
+                archive.forecasts.size, lastForecast?.id, lastForecast?.resolved,
+            ).joinToString("|")
         }
 
         private companion object {

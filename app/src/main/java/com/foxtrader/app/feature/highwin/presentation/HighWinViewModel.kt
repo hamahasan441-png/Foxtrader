@@ -35,7 +35,19 @@ import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 /** Candles of one timeframe: how many are loaded and why there are none. */
-data class HighWinSource(val candles: Int = 0, val loading: Boolean = true, val error: String? = null)
+data class HighWinSource(
+    val candles: Int = 0,
+    val loading: Boolean = true,
+    val error: String? = null,
+    /** Freshness state of the closed-bar feed. Only LIVE data is actionable. */
+    val state: com.foxtrader.app.domain.model.MarketDataState = com.foxtrader.app.domain.model.MarketDataState.CONNECTING,
+    /** Close time of the newest closed bar, or 0 when there is no data. */
+    val lastUpdateMs: Long = 0L,
+    /** Age of the newest closed bar at the last report. */
+    val ageMs: Long = 0L,
+) {
+    val actionable: Boolean get() = state.actionable
+}
 
 data class HighWinState(
     val symbol: String = "",

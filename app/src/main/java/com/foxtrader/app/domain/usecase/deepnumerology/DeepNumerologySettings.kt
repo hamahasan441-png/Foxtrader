@@ -42,20 +42,50 @@ data class DeepNumerologySettings(
     val researchEnabled: Boolean = false,
     /** Resolved closed trades required before an engine can be called validated. */
     val minSamplesForValidation: Int = 30,
-    /** Lower bound of the 95% Wilson interval of win rate required for validation. */
-    val minWinRateLowerBound: Double = 0.50,
+    /** Lower bound of the 95% Wilson interval of win rate required on top of the payoff break-even rate. */
+    val minWinRateLowerBound: Double = 0.0,
     /** Minimum net expectancy in R required for validation. */
     val minExpectancyR: Double = 0.0,
     /** Enabled inference engines. Research engines are gated separately by [researchEnabled]. */
     val enabledEngines: Set<NumerologyEngine> = NumerologyEngine.defaultEnabled,
     /** Recompute heavy cycle context every N bars during the historical scan. */
-    val contextStride: Int = 8,
+    val contextStride: Int = 16,
     /** Instrument tick size for integer-grid engines; 0 = automatic (ATR(14) / 144). */
     val tickSize: Double = 0.0,
     /** Round-trip spread in price units, for net results. */
     val spread: Double = 0.0,
     /** Round-trip commission in price units, for net results. */
     val commission: Double = 0.0,
+    /** Assumed round-trip slippage in price units, for net results. */
+    val slippage: Double = 0.0,
+    /** Closed-candle rule required before a touched zone may produce a signal. */
+    val confirmationRule: ConfirmationRule = ConfirmationRule.REJECTION,
+    /** Cooldown after a signal resolves, in bars. 0 = use [horizonBars]. */
+    val cooldownBars: Int = 0,
+    /** Cooldown multiplier applied after a losing outcome. */
+    val lossCooldownMultiplier: Double = 1.5,
+    /** Minimum bars between any two emitted signals. */
+    val minSignalSeparationBars: Int = 2,
+    /** Minimum entry distance from the previous signal, in ATR, inside the cooldown window. */
+    val minSignalSeparationAtr: Double = 0.35,
+    /** Price must leave the zone by this many ATR after a signal before a re-entry is allowed. */
+    val resetDistanceAtr: Double = 0.5,
+    /** Maximum number of simultaneously open signals. */
+    val maxOpenSignals: Int = 2,
+    /** Allow a BUY and a SELL to be open at the same time. Off by default. */
+    val allowHedge: Boolean = false,
+    /** Maximum age of a zone, in bars, before it expires. */
+    val maxZoneAgeBars: Int = 96,
+    /** Bars after the last touch before a zone expires. */
+    val zoneExpiryBars: Int = 48,
+    /** Close beyond the far zone edge by this many ATR invalidates the zone. */
+    val invalidateBufferAtr: Double = 0.35,
+    /** Independent evidence families required in a zone before it may signal. */
+    val minFamiliesPerZone: Int = 2,
+    /** Reject a signal when spread + commission + slippage exceeds this many ATR. 0 disables the check. */
+    val maxSpreadAtr: Double = 0.15,
+    /** Refuse to validate an engine without trading costs recorded on its records. */
+    val requireCosts: Boolean = true,
     val budget: ResearchBudget = ResearchBudget(),
     val formulaVersion: String = NumerologySpec.FORMULA_VERSION,
 ) {
@@ -85,6 +115,21 @@ data class DeepNumerologySettings(
                 maxDatasetBars = b.maxDatasetBars.coerceIn(120, 1_200),
                 maxRunsPerSession = b.maxRunsPerSession.coerceIn(0, 20),
             ),
+            slippage = slippage.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(1e6) ?: 0.0,
+            confirmationRule = confirmationRule,
+            cooldownBars = cooldownBars.coerceIn(0, 500),
+            lossCooldownMultiplier = lossCooldownMultiplier.takeIf { it.isFinite() }?.coerceIn(1.0, 2.5) ?: 1.5,
+            minSignalSeparationBars = minSignalSeparationBars.coerceIn(0, 100),
+            minSignalSeparationAtr = minSignalSeparationAtr.takeIf { it.isFinite() }?.coerceIn(0.0, 5.0) ?: 0.35,
+            resetDistanceAtr = resetDistanceAtr.takeIf { it.isFinite() }?.coerceIn(0.0, 5.0) ?: 0.5,
+            maxOpenSignals = maxOpenSignals.coerceIn(1, 20),
+            allowHedge = allowHedge,
+            maxZoneAgeBars = maxZoneAgeBars.coerceIn(2, 1_000),
+            zoneExpiryBars = zoneExpiryBars.coerceIn(2, 1_000),
+            invalidateBufferAtr = invalidateBufferAtr.takeIf { it.isFinite() }?.coerceIn(0.0, 5.0) ?: 0.35,
+            minFamiliesPerZone = minFamiliesPerZone.coerceIn(1, 4),
+            maxSpreadAtr = maxSpreadAtr.takeIf { it.isFinite() }?.coerceIn(0.0, 5.0) ?: 0.15,
+            requireCosts = requireCosts,
         )
     }
 
@@ -95,7 +140,11 @@ data class DeepNumerologySettings(
         val text = listOf(
             s.formulaVersion, s.horizonBars, s.targetR, s.stopBufferAtr, s.zoneToleranceAtr,
             s.minResonanceScore, s.swingLookback, s.maxAnchors, s.minSamplesForValidation,
-            s.minWinRateLowerBound, s.minExpectancyR, s.contextStride, s.tickSize, s.spread, s.commission, engines,
+            s.minWinRateLowerBound, s.minExpectancyR, s.contextStride, s.tickSize, s.spread, s.commission,
+            s.slippage, s.confirmationRule.name, s.cooldownBars, s.lossCooldownMultiplier,
+            s.minSignalSeparationBars, s.minSignalSeparationAtr, s.resetDistanceAtr, s.maxOpenSignals, s.allowHedge,
+            s.maxZoneAgeBars, s.zoneExpiryBars, s.invalidateBufferAtr, s.minFamiliesPerZone, s.maxSpreadAtr,
+            s.requireCosts, engines,
         ).joinToString("|")
         return fnvHex(text)
     }
@@ -126,6 +175,16 @@ data class EvidenceGate(
     val requiredSamples: Int,
     val validated: Boolean,
     val reason: String,
+    /** Payoff and cost break-even win rate implied by the records. */
+    val breakEvenWinRate: Double? = null,
+    /** Win-rate lower bound the Wilson interval must beat: max(break-even, configured floor). */
+    val requiredWinRate: Double? = null,
+    /** Autocorrelation-adjusted effective sample size used by the block bootstrap. */
+    val effectiveSample: Double = 0.0,
+    /** Lower bound of the 95% block-bootstrap interval of mean net R. */
+    val netCiLow: Double? = null,
+    /** True when every resolved record carries a non-zero spread or commission. */
+    val costsCovered: Boolean = false,
 ) {
     val readiness: EngineReadiness get() = if (validated) EngineReadiness.VALIDATED else EngineReadiness.EXPERIMENTAL
 }
@@ -148,6 +207,14 @@ data class PerformanceStats(
     val expectancyCiLowR: Double? = null,
     val expectancyCiHighR: Double? = null,
     val totalNetR: Double = 0.0,
+    /** Sum of gross R before costs, so gross and net are reconciled separately. */
+    val totalGrossR: Double = 0.0,
+    /** Payoff and cost break-even win rate; null when there are no closed outcomes. */
+    val breakEvenWinRatePercent: Double? = null,
+    /** Lag-1 autocorrelation-adjusted effective sample size of the net R series. */
+    val effectiveSample: Double = 0.0,
+    /** True when every closed record carries a non-zero spread or commission. */
+    val costsCovered: Boolean = false,
     val maxDrawdownR: Double = 0.0,
     val longestLosingRun: Int = 0,
     val averageWinR: Double? = null,
