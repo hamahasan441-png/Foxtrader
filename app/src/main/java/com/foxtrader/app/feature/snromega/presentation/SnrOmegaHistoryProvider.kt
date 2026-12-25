@@ -106,14 +106,35 @@ class SnrOmegaHistoryProvider @Inject constructor(
         }
     }
 
+    /**
+     * Closed bars from [from] until now, for one backtest. Not cached, and never
+     * mixed into what the chart uses. A provider with less history returns less.
+     */
+    suspend fun range(key: SnrSeriesKey, from: Long, now: Long = System.currentTimeMillis()): List<Candle> {
+        val result = page(key, from, now, MAX_RANGE_PAGES).candles.filter { it.timestamp >= from }
+        check(result.size >= SnrOmegaEngine.MIN_BARS) { "Only ${result.size} closed candles available" }
+        return result
+    }
+
     private suspend fun download(key: SnrSeriesKey, known: List<Candle>, now: Long): List<Candle> {
+        val floor = known.lastOrNull()?.timestamp ?: SnrHistoryWindow.startFor(now, key.timeframe)
+        val fresh = page(key, floor, now, MAX_PAGES)
+        // If the pages never reached the known bars, joining them would hide a hole.
+        val joinable = known.isNotEmpty() && fresh.reached <= known.last().timestamp
+        val result = if (joinable) SnrHistoryWindow.roll(SnrHistoryWindow.extend(known, fresh.candles).candles, key.timeframe)
+        else SnrHistoryWindow.align(fresh.candles, key.timeframe)
+        check(result.size >= SnrOmegaEngine.MIN_BARS) { "Only ${result.size} closed candles available" }
+        return result
+    }
+
+    private class Paged(val candles: List<Candle>, val reached: Long)
+
+    /** Closed bars from the newest back until [floor], or as far as the provider goes. */
+    private suspend fun page(key: SnrSeriesKey, floor: Long, now: Long, maxPages: Int): Paged {
         val barMillis = key.timeframe.minutes * 60_000L
-        val start = SnrHistoryWindow.startFor(now, key.timeframe)
-        // From the newest bar back until the known bars, or the window start, are reached.
-        val floor = known.lastOrNull()?.timestamp ?: start
         val pages = ArrayList<List<Candle>>()
         var before = now
-        while (pages.size < MAX_PAGES && before > floor) {
+        while (pages.size < maxPages && before > floor && pages.sumOf { it.size } < MAX_BARS) {
             val wanted = ((before - floor) / barMillis + OVERLAP).coerceIn(MIN_PAGE, MAX_PAGE)
             val page = fetch(key, before, wanted.toInt())
             // A failed first page is a failure; a failed older one just ends the history earlier.
@@ -128,13 +149,7 @@ class SnrOmegaHistoryProvider @Inject constructor(
             before = bars.first().timestamp
         }
         val fresh = pages.asReversed().flatten().distinctBy { it.timestamp }
-        val closed = fresh.subList(0, ConfirmedBarPolicy.latestConfirmedIndex(fresh, key.timeframe, now) + 1)
-        // If the pages never reached the known bars, joining them would hide a hole.
-        val joinable = known.isNotEmpty() && before <= known.last().timestamp
-        val result = if (joinable) SnrHistoryWindow.roll(SnrHistoryWindow.extend(known, closed).candles, key.timeframe)
-        else SnrHistoryWindow.align(closed, key.timeframe)
-        check(result.size >= SnrOmegaEngine.MIN_BARS) { "Only ${result.size} closed candles available" }
-        return result
+        return Paged(fresh.subList(0, ConfirmedBarPolicy.latestConfirmedIndex(fresh, key.timeframe, now) + 1), before)
     }
 
     /** One retry, because a page lost to a hiccup would shorten the history until the next start. */
@@ -147,8 +162,13 @@ class SnrOmegaHistoryProvider @Inject constructor(
     fun clear() = synchronized(lock) { entries.clear() }
 
     private companion object {
-        const val MAX_SERIES = 6
+        /** Room for a scanned watchlist beside the chart. */
+        const val MAX_SERIES = 18
         const val MAX_PAGES = 12
+        const val MAX_RANGE_PAGES = 150
+
+        /** About a year of M5 on a market that never closes. */
+        const val MAX_BARS = 110_000
         const val MIN_PAGE = 50L
         const val MAX_PAGE = 5_000L
         const val OVERLAP = 5L

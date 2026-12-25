@@ -56,6 +56,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.collections.immutable.toPersistentList
 import javax.inject.Inject
+import com.foxtrader.app.domain.repository.SnrOmegaRepository
+import com.foxtrader.app.domain.usecase.snromega.SnrLabReport
+import com.foxtrader.app.domain.usecase.snromega.SnrOmegaEngine
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaHistoryProvider
+import com.foxtrader.app.feature.snromega.presentation.SnrSeriesKey
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.UUID
+import kotlinx.coroutines.ensureActive
 
 /**
  * Backtesting Lab ViewModel.
@@ -86,6 +95,9 @@ class BacktestLabViewModel @Inject constructor(
     private val keystonePeerProvider: KeystonePeerProvider,
     private val rsiReversalEngine: RsiReversalEngine,
     private val smtSignalEngine: SmtSignalEngine,
+    private val snrOmegaEngine: SnrOmegaEngine,
+    private val snrHistory: SnrOmegaHistoryProvider,
+    private val snrRecords: SnrOmegaRepository,
     private val mtfContextProvider: MtfContextProvider,
     private val scriptEngine: ScriptEngine,
     private val appPreferences: AppPreferences,
@@ -245,6 +257,14 @@ class BacktestLabViewModel @Inject constructor(
         }
     }
 
+    fun setSnrMonths(months: Int) = resetSnr { it.copy(snrMonths = months) }
+
+    fun setSnrCostBp(value: Double) = resetSnr { it.copy(snrCostBp = value.coerceIn(0.0, 30.0)) }
+
+    private fun resetSnr(change: (BacktestLabUiState) -> BacktestLabUiState) = _uiState.update {
+        change(it).copy(result = null, analyticsReport = null, snrReport = null, error = null)
+    }
+
     fun setAiScoringEnabled(enabled: Boolean) {
         _uiState.update { state ->
             state.copy(
@@ -262,8 +282,12 @@ class BacktestLabViewModel @Inject constructor(
         replayJob = null
         viewModelScope.launch {
             val state = _uiState.value
-            _uiState.update { it.copy(isRunning = true, replayPlaying = false, error = null) }
+            _uiState.update { it.copy(isRunning = true, replayPlaying = false, error = null, snrReport = null) }
             try {
+                if (state.isSnrOmega) {
+                    runSnrOmega(state)
+                    return@launch
+                }
                 // Backtests must measure the provider currently selected in
                 // this screen, not an anonymous Room series left by a previous
                 // venue. CandleEntity intentionally has no provider dimension,
@@ -410,6 +434,64 @@ class BacktestLabViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * SNR OMEGA reads months, not the thousand bars other templates use: its zones
+     * come from H4 and D1, and it trades a few times a week.
+     */
+    private suspend fun runSnrOmega(state: BacktestLabUiState) {
+        val now = System.currentTimeMillis()
+        val config = appPreferences.snrOmegaConfig.value
+        val key = SnrSeriesKey(state.dataProvider.name, state.symbol, state.timeframe)
+        val from = Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).minusMonths(state.snrMonths.toLong()).toInstant().toEpochMilli()
+        val candles = snrHistory.range(key, from, now)
+        val costBp = state.effectiveSnrCostBp
+        val (result, analytics) = withContext(defaultDispatcher) {
+            val strategy = snrOmegaEngine.backtestFunction(
+                symbol = state.symbol,
+                provider = key.provider,
+                timeframe = state.timeframe,
+                candles = candles,
+                config = config,
+                checkpoint = { ensureActive() },
+            )
+            val execution = BacktestConfig(
+                initialBalance = state.initialBalance,
+                riskPercent = state.riskPercent,
+                executionMode = BacktestExecutionMode.NEXT_BAR_OPEN,
+                contractSize = instrumentTypeResolver.resolve(state.symbol).contractSize.toInt(),
+                // The whole assumed round trip is taken as slippage, half at each
+                // end: the engine applies its spread only to stops, never to fills.
+                slippage = SnrLabReport.costPerSide(candles, costBp),
+                spread = 0.0,
+                variableSpread = false,
+                commissionPerLot = 0.0,
+            )
+            val run = if (state.aiScoringEnabled) {
+                aiScoredBacktestEngine.updateConfig(execution)
+                aiScoredBacktestEngine(candles, strategy, state.symbol, state.timeframe, dataSource = CandleSource.LIVE)
+            } else {
+                backtestEngine.updateConfig(execution)
+                backtestEngine(candles, strategy, state.symbol, state.timeframe)
+            }
+            run to analyticsEngine.analyze(run)
+        }
+        val report = SnrLabReport.build(UUID.randomUUID().toString(), key.provider, candles, result, config, costBp, now)
+        snrRecords.addReport(report)
+        _uiState.update {
+            it.copy(
+                isRunning = false,
+                result = result,
+                binaryResult = null,
+                analyticsReport = analytics,
+                snrReport = report,
+                replayCandles = candles.toPersistentList(),
+                replayCursor = initialReplayCursor(candles),
+                replayPlaying = false,
+                lastRunTime = now,
+            )
         }
     }
 
@@ -590,6 +672,7 @@ class BacktestLabViewModel @Inject constructor(
             BacktestStrategyTemplate.EMA_TREND_PULLBACK -> ::emaTrendPullback
             BacktestStrategyTemplate.ATR_BREAKOUT -> ::atrBreakout
             BacktestStrategyTemplate.TRADEPRO -> ::tradePro
+            BacktestStrategyTemplate.SNR_OMEGA -> error("SNR OMEGA has its own run with a deeper history.")
             BacktestStrategyTemplate.DERIV_BINARY_3M -> error("Binary 3m uses BinaryBacktestEngine, not the SL/TP backtester.")
             BacktestStrategyTemplate.LITX -> strategyLibrary.get(
                 StrategyType.LITX,

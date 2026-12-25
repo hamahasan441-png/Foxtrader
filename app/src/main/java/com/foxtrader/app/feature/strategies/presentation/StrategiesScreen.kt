@@ -145,7 +145,7 @@ private fun SignalCard(signal: StrategySignalItem) {
                 }
                 // Confidence
                 Text(
-                    "${signal.confidence}%",
+                    if (signal.isScore) "${signal.confidence}/100" else "${signal.confidence}%",
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
                     color = confidenceColor(signal.confidence),

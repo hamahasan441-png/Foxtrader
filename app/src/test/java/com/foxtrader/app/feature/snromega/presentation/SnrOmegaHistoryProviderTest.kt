@@ -143,4 +143,29 @@ class SnrOmegaHistoryProviderTest {
             assertEquals(SnrHistory.Needed, provider.current(it, closed.takeLast(300), now))
         }
     }
+
+    @Test
+    fun `a backtest range starts where it was asked to and leaves the chart alone`() = runTest {
+        serve()
+        val from = market[3_000].timestamp
+        val bars = provider.range(key, from, now)
+        assertEquals(from, bars.first().timestamp)
+        assertEquals("the forming bar is left out", closed.last(), bars.last())
+        assertEquals(closed.subList(3_000, closed.size), bars)
+        assertEquals("nothing was cached", SnrHistory.Needed, provider.current(key, closed.takeLast(300), now))
+    }
+
+    @Test
+    fun `a backtest refuses sample prices and gives what a short provider has`() = runTest {
+        serve(CandleSource.SYNTHETIC)
+        assertTrue(runCatching { provider.range(key, market[0].timestamp, now) }.isFailure)
+        pages = 0
+        coEvery { repository.loadOlderCandles(any(), any(), any(), any()) } coAnswers {
+            if (++pages > 3) Result.failure(IllegalStateException("no older data"))
+            else Result.success(SourcedCandles(market.filter { it.timestamp < thirdArg<Long>() }.takeLast(arg(3)), CandleSource.LIVE))
+        }
+        val bars = provider.range(key, market[0].timestamp - 1, now)
+        assertTrue(bars.size in 10_000 until closed.size)
+        assertEquals(closed.last(), bars.last())
+    }
 }

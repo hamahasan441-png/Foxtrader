@@ -9,6 +9,8 @@ import com.foxtrader.app.domain.model.StrategyBlueprint
 import com.foxtrader.app.domain.model.Timeframe
 import com.foxtrader.app.domain.usecase.backtest.BacktestAnalyticsReport
 import com.foxtrader.app.domain.usecase.backtest.LitXModeComparisonRunner
+import com.foxtrader.app.domain.repository.SnrReport
+import com.foxtrader.app.domain.usecase.snromega.SnrLabReport
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -107,6 +109,12 @@ enum class BacktestStrategyTemplate(
             "never on win rate, because a rule that risks one to make two is wrong more often than it is right " +
             "when it is working correctly.",
     ),
+    SNR_OMEGA(
+        displayName = "SNR OMEGA",
+        description = "Support and resistance zones from several timeframes, traded on a confirmed rejection, a " +
+            "sweep and reclaim, or an accepted break and retest. The frozen holdout on XAUUSD M5 showed no edge " +
+            "after costs; this runs the same engine on the period and settings you choose.",
+    ),
     DERIV_BINARY_3M(
         displayName = "Deriv Binary 3m Precision",
         description = "M1 closed-bar EMA/ADX pullback-reclaim setup; enters next bar and settles after 3 minutes. Non-repainting and fixed-expiry backtestable.",
@@ -114,7 +122,7 @@ enum class BacktestStrategyTemplate(
 
     companion object {
         /** The only built-in methodologies exposed in FoxTrader's primary Lab. */
-        val primaryEntries = listOf(LITX, LIT_MAY_MADNESS, SMT, RSI_ORDERFLOW, RSI_REVERSAL, AMD, NASCENT, LIQUIDITY_SWEEP, VIRGIN_WICK, APEX, COMPASS, CRUCIBLE, KEYSTONE)
+        val primaryEntries = listOf(LITX, LIT_MAY_MADNESS, SMT, RSI_ORDERFLOW, RSI_REVERSAL, AMD, NASCENT, LIQUIDITY_SWEEP, VIRGIN_WICK, APEX, COMPASS, CRUCIBLE, KEYSTONE, SNR_OMEGA)
     }
 }
 
@@ -148,11 +156,18 @@ data class BacktestLabUiState(
     val modeComparisonTotal: Int = 0,
     val modeComparisonReport: LitXModeComparisonRunner.ComparisonReport? = null,
     val modeComparisonError: String? = null,
+    /** How far back an SNR OMEGA run reads. */
+    val snrMonths: Int = 3,
+    /** Assumed round-trip cost in basis points of the price; null follows the symbol's default. */
+    val snrCostBp: Double? = null,
+    val snrReport: SnrReport? = null,
 ) {
     val hasResult: Boolean get() = result != null || binaryResult != null
     val hasReplayData: Boolean get() = hasResult && replayCandles.isNotEmpty()
     val replayProgress: Double get() = if (replayCandles.size <= 1) 0.0 else replayCursor.coerceIn(0, replayCandles.lastIndex).toDouble() / replayCandles.lastIndex.toDouble()
     val isBinary3m: Boolean get() = selectedBlueprintId == null && strategy == BacktestStrategyTemplate.DERIV_BINARY_3M
+    val isSnrOmega: Boolean get() = selectedBlueprintId == null && strategy == BacktestStrategyTemplate.SNR_OMEGA
+    val effectiveSnrCostBp: Double get() = snrCostBp ?: SnrLabReport.defaultCostBp(symbol)
     val canCompareLitModes: Boolean get() = selectedBlueprintId == null && strategy == BacktestStrategyTemplate.LITX
     val selectedBlueprint: StrategyBlueprint?
         get() = selectedBlueprintId?.let { id -> strategyBlueprints.firstOrNull { it.id == id } }
@@ -171,6 +186,8 @@ data class BacktestLabUiState(
         }
 
     companion object {
+        val SNR_MONTHS = listOf(1, 3, 6, 12)
+
         val DEFAULT_SYMBOLS = persistentListOf(
             "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "XAUUSD",
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "NAS100", "US500",
