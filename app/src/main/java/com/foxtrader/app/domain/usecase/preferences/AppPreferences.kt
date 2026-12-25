@@ -35,6 +35,7 @@ import com.foxtrader.app.domain.model.SmsConfig
 import com.foxtrader.app.domain.model.tradepro.TradeProConfig
 import com.foxtrader.app.domain.usecase.chart.ChartLayout
 import com.foxtrader.app.domain.usecase.performance.PerformanceMode
+import com.foxtrader.app.domain.usecase.snromega.SnrOmegaConfig
 import com.foxtrader.app.domain.usecase.chart.ChartPanelSeed
 import com.foxtrader.app.domain.usecase.chart.ChartViewportState
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -44,6 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -181,6 +183,9 @@ class AppPreferences @Inject constructor(
     private val _smsConfig = MutableStateFlow(SmsConfig())
     val smsConfig: StateFlow<SmsConfig> = _smsConfig.asStateFlow()
 
+    private val _snrOmegaConfig = MutableStateFlow(SnrOmegaConfig())
+    val snrOmegaConfig: StateFlow<SnrOmegaConfig> = _snrOmegaConfig.asStateFlow()
+
     private val _tradeProAlertRules = MutableStateFlow<List<AlertRule>>(emptyList())
     val tradeProAlertRules: StateFlow<List<AlertRule>> = _tradeProAlertRules.asStateFlow()
 
@@ -268,6 +273,9 @@ class AppPreferences @Inject constructor(
                 _smsConfig.value = prefs[KEY_SMS_CONFIG]?.let { raw ->
                     runCatching { json.decodeFromString<SmsConfig>(raw) }.getOrDefault(SmsConfig())
                 }?.sanitized() ?: SmsConfig()
+                _snrOmegaConfig.value = prefs[KEY_SNR_OMEGA_CONFIG]?.let { raw ->
+                    runCatching { json.decodeFromString<SnrOmegaConfig>(raw) }.getOrDefault(SnrOmegaConfig())
+                }?.sanitized() ?: SnrOmegaConfig()
                 _tradeProAlertRules.value = prefs[KEY_TRADEPRO_ALERT_RULES]?.let { raw ->
                     runCatching { json.decodeFromString<List<AlertRule>>(raw) }.getOrDefault(emptyList())
                 } ?: emptyList()
@@ -363,6 +371,12 @@ class AppPreferences @Inject constructor(
         val safe = config.sanitized()
         _smsConfig.value = safe
         scope.launch { context.dataStore.edit { it[KEY_SMS_CONFIG] = json.encodeToString(safe) } }
+    }
+
+    /** The whole configuration is written as one value, so a crash cannot leave it half changed. */
+    fun updateSnrOmegaConfig(transform: (SnrOmegaConfig) -> SnrOmegaConfig) {
+        val safe = _snrOmegaConfig.updateAndGet { transform(it).sanitized() }
+        scope.launch { context.dataStore.edit { it[KEY_SNR_OMEGA_CONFIG] = json.encodeToString(safe) } }
     }
 
     fun setTradeProAlertRules(rules: List<AlertRule>) {
@@ -671,6 +685,7 @@ class AppPreferences @Inject constructor(
         val KEY_LIT_CONFIG = stringPreferencesKey("lit_phase13_config")
         val KEY_SMT_CONFIG = stringPreferencesKey("smt_phase13_config")
         val KEY_SMS_CONFIG = stringPreferencesKey("sms_phase13_config")
+        val KEY_SNR_OMEGA_CONFIG = stringPreferencesKey("snr_omega_config_v1")
         val KEY_TRADEPRO_ALERT_RULES = stringPreferencesKey("tradepro_alert_rules")
 
     }

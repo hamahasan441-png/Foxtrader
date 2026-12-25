@@ -73,7 +73,7 @@ internal object SnrEvidence {
  *
  * The anchor is the probability that a driftless random walk reaches the hold
  * barrier before the fail barrier, which depends only on where price stands
- * between them. That is not a placeholder: on five years of XAUUSD M5 followed
+ * between them. That is a measured choice: on five years of XAUUSD M5 followed
  * by eighteen unseen months, models using every feature the engine computes did
  * not beat it (see SNR_OMEGA_VALIDATION.md). What the book adds is the average
  * amount by which this series' own finished encounters departed from chance.

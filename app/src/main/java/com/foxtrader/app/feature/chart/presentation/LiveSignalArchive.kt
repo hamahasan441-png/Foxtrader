@@ -15,6 +15,8 @@ data class LiveSignalConfiguration(
     val litXConfig: LitXConfig = LitXConfig(),
     val litConfig: LitConfig = LitConfig(),
     val smtConfig: SmtConfig = SmtConfig(),
+    /** SNR OMEGA configuration version, or empty while the study is off. */
+    val snrOmegaVersion: String = "",
 )
 
 /**
@@ -172,6 +174,7 @@ class LiveSignalArchive(
         SignalSource.COMPASS -> 98
         SignalSource.CRUCIBLE -> 95
         SignalSource.KEYSTONE -> 96
+        SignalSource.SNR_OMEGA -> 86
         SignalSource.SMT -> 85
         SignalSource.TRADEPRO -> 80
         SignalSource.BINARY3M -> 70

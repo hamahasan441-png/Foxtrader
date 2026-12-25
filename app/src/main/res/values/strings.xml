@@ -280,4 +280,10 @@
     <string name="tradepro_backtest_simulated_notice">SIMULATED DATA \u2014 no real feed for this symbol. This report is illustrative of the framework\'s mechanics, not a live edge.</string>
     <string name="tradepro_backtest_select_prompt">Select a symbol to replay the TRADEPRO framework over its history.</string>
 
+    <!-- SNR OMEGA -->
+    <string name="snr_side_buy">BUY</string>
+    <string name="snr_side_sell">SELL</string>
+    <string name="snr_alert_title">%1$s setup · %2$s %3$s</string>
+    <string name="snr_alert_body">%1$s. Entry %2$s, stop %3$s, target %4$s. Evidence score %5$d/100. %6$s. Study material, not advice.</string>
+
 </resources>

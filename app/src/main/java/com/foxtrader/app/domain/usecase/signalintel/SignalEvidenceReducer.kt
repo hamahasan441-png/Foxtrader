@@ -37,7 +37,7 @@ class SignalEvidenceReducer @Inject constructor() {
             }
 
     fun family(name: String): Family = when (name) {
-        "LiTX", "LiT", "SMS" -> Family.STRUCTURE_LIQUIDITY
+        "LiTX", "LiT", "SMS", SignalFusionEngine.SNR_OMEGA -> Family.STRUCTURE_LIQUIDITY
         "SMT" -> Family.DIVERGENCE
         "RSI Orderflow", "RSI Orderflow Candle", "RSI OrderFlow",
         "RSI Orderflow Divergence", "RSI Orderflow Reversal" -> Family.MOMENTUM_ORDERFLOW
@@ -57,6 +57,7 @@ class SignalEvidenceReducer @Inject constructor() {
         // the engines above do. A family is single-valued, so it takes the one
         // that prevents the larger double count.
         SignalSource.KEYSTONE,
+        SignalSource.SNR_OMEGA,
         SignalSource.VIRGIN_WICK -> Family.STRUCTURE_LIQUIDITY
         SignalSource.RSI_ORDERFLOW,
         SignalSource.RSI_REVERSAL -> Family.MOMENTUM_ORDERFLOW

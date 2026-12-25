@@ -220,6 +220,13 @@ object SignalIdentity {
         confirmationIndex = confirmationIndex,
     )
 
+    /**
+     * No bar index: SNR OMEGA is computed on a deeper history than the chart
+     * holds, so an index would change whenever either of them grows.
+     */
+    fun snrOmega(symbol: String, timeframe: Timeframe, timestamp: Long, direction: Direction): String =
+        "snr_omega_${symbol.trim().uppercase().ifBlank { "UNKNOWN" }}_${timeframe.name}_${timestamp}_${direction.name}"
+
     private fun methodology(
         prefix: String,
         symbol: String,

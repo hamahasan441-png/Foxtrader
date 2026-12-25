@@ -114,6 +114,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import com.foxtrader.app.domain.usecase.snromega.SnrOmegaConfig
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaCoordinator
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaFrame
+import com.foxtrader.app.feature.snromega.presentation.SnrSeriesKey
+import com.foxtrader.app.feature.snromega.presentation.chartSignals
+import com.foxtrader.app.feature.snromega.presentation.fusionEvidence
+import com.foxtrader.app.feature.snromega.presentation.withSnrOmega
+import kotlinx.coroutines.Job
 
 /**
  * Chart screen ViewModel - thin orchestrator delegating to focused controllers.
@@ -158,6 +166,7 @@ class ChartViewModel @Inject constructor(
     private val crucibleEngine: CrucibleEngine,
     private val keystoneEngine: KeystoneEngine,
     private val keystonePeerProvider: KeystonePeerProvider,
+    private val snrOmega: SnrOmegaCoordinator,
     private val rsiReversalLtfProvider: RsiReversalLtfProvider,
     private val heikinAshiTransformer: HeikinAshiTransformer,
     private val candleRenkoBuilder: CandleRenkoBuilder,
@@ -249,6 +258,13 @@ class ChartViewModel @Inject constructor(
      * result, so a stale background frame can never overwrite newer UI state.
      */
     private val computationGeneration = AtomicLong(0L)
+
+    /** Deep SNR OMEGA history loads beside the chart, never inside a frame. */
+    private var snrHistoryJob: Job? = null
+
+    /** Closed bar the risk veto has judged last. Alerts wait for it. */
+    private var snrVetoedThrough: Long? = null
+    val snrOmegaConfig: StateFlow<SnrOmegaConfig> = appPreferences.snrOmegaConfig
 
     /** Preserve an explicit user choice to keep streaming off across symbol changes. */
     private var liveUserOverrideOff = false
@@ -367,6 +383,7 @@ class ChartViewModel @Inject constructor(
                 val current = _uiState.value
                 if (current.dataProvider != provider) {
                     if (current.liveEnabled) dataController.disconnectLive()
+                    snrOmega.reset()
                     _uiState.value = current.copy(
                         dataProvider = provider,
                         liveEnabled = false,
@@ -421,7 +438,9 @@ class ChartViewModel @Inject constructor(
             appPreferences.litConfig,
             appPreferences.smtConfig,
             appPreferences.smsConfig,
-        ) { litx, lit, smt, sms -> listOf(litx, lit, smt, sms) }
+            // Only what can change a result: switching the view must not recompute.
+            appPreferences.snrOmegaConfig.map { it.engineKey() },
+        ) { litx, lit, smt, sms, snr -> listOf(litx, lit, smt, sms, snr) }
             .distinctUntilChanged()
             .onEach {
                 try {
@@ -440,6 +459,14 @@ class ChartViewModel @Inject constructor(
             }
             .launchIn(viewModelScope)
         observeLitSentiment()
+        // The stored switch is the truth: it survives a restart, the chart state does not.
+        appPreferences.snrOmegaConfig
+            .map { it.enabled }
+            .distinctUntilChanged()
+            .onEach { enabled ->
+                if (_uiState.value.indicators.snrOmega != enabled) updateIndicators { it.copy(snrOmega = enabled) }
+            }
+            .launchIn(viewModelScope)
         appPreferences.strategyBlueprints
             .onEach { blueprints ->
                 val previousState = _uiState.value
@@ -957,6 +984,19 @@ class ChartViewModel @Inject constructor(
         val keystoneSignals: List<ChartSignal> = keystoneAnalysis?.signals.orEmpty()
             .map { it.toChartSignal(latestConfirmedIndex) }
 
+        val snrFrame = if (ind.snrOmega && barMode == ChartBarMode.TIME && signalCandles.isNotEmpty()) {
+            containedOrNull {
+                snrOmega.live(
+                    key = SnrSeriesKey(_uiState.value.dataProvider.name, symbol, timeframe),
+                    closed = signalCandles,
+                    source = source,
+                    config = appPreferences.snrOmegaConfig.value,
+                    vetoed = _uiState.value.aiDecision?.vetoedBy != null,
+                )
+            }
+        } else null
+        val snrSignals: List<ChartSignal> = snrFrame?.chartSignals(displayCandles, latestConfirmedIndex).orEmpty()
+
         // Backfill previously confirmed LiT arrows. Each bar is evaluated only
         // through its own closed prefix, so later data cannot create, move or
         // delete an earlier marker (non-repaint by construction).
@@ -983,6 +1023,7 @@ class ChartViewModel @Inject constructor(
             sms = smsAnalysis,
             smt = smtDivergencesForFusion,
             latestConfirmedIndex = signalCandles.lastIndex,
+            snrOmega = snrFrame?.fusionEvidence(),
         )
         val tradeProAnalysis = fused.tradePro
         val signalFusion = fused.fusion
@@ -1083,7 +1124,7 @@ class ChartViewModel @Inject constructor(
             emptyList()
         }
 
-        val chartStrategySignals = productionHistory + pivotSweepDivergenceSignals + valueAreaLiquiditySignals + amdSignals + nascentSignals + rsiReversalSignals + liquiditySweepSignals + virginWickSignals + apexSignals + compassSignals + crucibleSignals + keystoneSignals + strategySignals + binary3mSignals
+        val chartStrategySignals = productionHistory + pivotSweepDivergenceSignals + valueAreaLiquiditySignals + amdSignals + nascentSignals + rsiReversalSignals + liquiditySweepSignals + virginWickSignals + apexSignals + compassSignals + crucibleSignals + keystoneSignals + snrSignals + strategySignals + binary3mSignals
 
         // Drop stale frames: a newer computation (e.g. from a rapid indicator
         // toggle) has already started, so publishing this older result would
@@ -1109,6 +1150,7 @@ class ChartViewModel @Inject constructor(
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
             liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
+            snrOmega = snrFrame,
         )
         val frameSignals = signalComputer.computeSignals(
             litXAnalysis = litXAnalysis.takeIf { ind.litX },
@@ -1132,6 +1174,7 @@ class ChartViewModel @Inject constructor(
                 litXConfig = litXConfig,
                 litConfig = appPreferences.litConfig.value.asLitMayMadnessSignalConfig().structuralKey(),
                 smtConfig = appPreferences.smtConfig.value.sanitized(),
+                snrOmegaVersion = snrFrame?.analysis?.configVersion.orEmpty(),
             ),
         )
         val retainedSignals = liveSignalArchive.merge(
@@ -1156,6 +1199,10 @@ class ChartViewModel @Inject constructor(
             ),
             dataAgeMs = (now - displayCandles.last().timestamp).coerceAtLeast(0L),
         )
+        if (snrFrame != null) {
+            if (snrFrame.loadDue) loadSnrHistory(snrFrame.key)
+            commitSnr(snrFrame)
+        }
 
         aiCoordinator.runAiDecision(
             candles = displayCandles, dataSource = source, symbol = symbol, timeframe = timeframe,
@@ -1163,11 +1210,51 @@ class ChartViewModel @Inject constructor(
             symbolFlow = { dataController.symbolFlow.value },
             timeframeFlow = { dataController.timeframeFlow.value },
         ) { result ->
+            val judged = snrFrame?.let {
+                snrOmega.rejudge(it, appPreferences.snrOmegaConfig.value, vetoed = result.decision?.vetoedBy != null)
+            }
             _uiState.value = _uiState.value.copy(
                 aiDecision = result.decision,
-                marketExplanation = result.marketExplanation ?: _uiState.value.marketExplanation,
+                marketExplanation = result.marketExplanation?.withSnrOmega(judged) ?: _uiState.value.marketExplanation,
                 confluence = result.confluence,
+                snrOmega = judged ?: _uiState.value.snrOmega,
             )
+            if (judged != null && result.decision != null) {
+                snrVetoedThrough = judged.analysis?.lastBarTimestamp
+                commitSnr(judged)
+            }
+        }
+    }
+
+    /** Fetch deep history for [key], then draw the chart again with it. */
+    private fun loadSnrHistory(key: SnrSeriesKey) {
+        if (snrHistoryJob?.isActive == true) return
+        snrHistoryJob = viewModelScope.launch {
+            snrOmega.load(key)
+            val now = _uiState.value
+            val current = SnrSeriesKey(now.dataProvider.name, now.symbol, now.timeframe)
+            if (now.indicators.snrOmega && current == key) recomputeChart()
+        }
+    }
+
+    /** Stores what the frame found. An alert goes out only once the risk veto has judged the same bar. */
+    private fun commitSnr(frame: SnrOmegaFrame) {
+        val last = frame.analysis?.lastBarTimestamp ?: return
+        viewModelScope.launch {
+            containedOrNull {
+                snrOmega.commit(frame, appPreferences.snrOmegaConfig.value, vetoChecked = snrVetoedThrough == last)
+            }
+        }
+    }
+
+    private suspend fun recomputeChart() {
+        try {
+            val replay = replayEngine.state.value
+            if (replay.isActive) processReplayFrame(replay) else dataController.processMergedCandles(preferIncremental = false)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Keep the last good frame. The next replay or data emission retries.
         }
     }
 
@@ -1449,6 +1536,18 @@ class ChartViewModel @Inject constructor(
         val keystoneSignals: List<ChartSignal> = keystoneAnalysis?.signals.orEmpty()
             .map { it.toChartSignal(candles.lastIndex) }
 
+        val snrFrame = if (ind.snrOmega && current.barMode == ChartBarMode.TIME) {
+            containedOrNull {
+                snrOmega.replay(
+                    key = SnrSeriesKey(current.dataProvider.name, symbol, timeframe),
+                    visible = candles,
+                    source = current.dataSource,
+                    config = appPreferences.snrOmegaConfig.value,
+                )
+            }
+        } else null
+        val snrSignals: List<ChartSignal> = snrFrame?.chartSignals(candles, candles.lastIndex).orEmpty()
+
         val productionHistory = if ((ind.litX || ind.lit) && candles.isNotEmpty()) {
             withContext(defaultDispatcher) {
                 scanProductionSignalHistory(
@@ -1540,7 +1639,7 @@ class ChartViewModel @Inject constructor(
             tradeProAnalysis = null,
             smtDivergences = emptyList(),
             candles = candles,
-            strategySignals = productionHistory + pivotSweepDivergenceSignals + valueAreaLiquiditySignals + amdSignals + nascentSignals + rsiReversalSignals + liquiditySweepSignals + virginWickSignals + apexSignals + compassSignals + crucibleSignals + keystoneSignals + strategySignals + binary3mSignals,
+            strategySignals = productionHistory + pivotSweepDivergenceSignals + valueAreaLiquiditySignals + amdSignals + nascentSignals + rsiReversalSignals + liquiditySweepSignals + virginWickSignals + apexSignals + compassSignals + crucibleSignals + keystoneSignals + snrSignals + strategySignals + binary3mSignals,
             litAnalysis = litAnalysis,
             smsAnalysis = smsAnalysis,
             rsiOrderFlowSignals = rsiOrderFlowSignals,
@@ -1563,6 +1662,7 @@ class ChartViewModel @Inject constructor(
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
             liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
+            snrOmega = snrFrame,
         )
     }
 
@@ -2291,25 +2391,18 @@ class ChartViewModel @Inject constructor(
             indicators = updated,
             confluence = if (updated.confluence) _uiState.value.confluence else null,
         )
+        if (current.snrOmega != updated.snrOmega) {
+            appPreferences.updateSnrOmegaConfig { it.copy(enabled = updated.snrOmega) }
+        }
         // The user explicitly asked for a different overlay set: give the render
         // pipeline a clean quality slate so a previously-degraded session cannot
         // silently skip the newly enabled indicator (see onOverlayConfigChanged).
         performanceMonitor.onOverlayConfigChanged()
-        viewModelScope.launch {
-            try {
-                val replay = replayEngine.state.value
-                if (replay.isActive) {
-                    processReplayFrame(replay)
-                } else {
-                    dataController.processMergedCandles(preferIncremental = false)
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                // Keep the last good frame. The next replay/data emission retries.
-            }
-        }
+        viewModelScope.launch { recomputeChart() }
     }
+
+    fun updateSnrOmegaConfig(transform: (SnrOmegaConfig) -> SnrOmegaConfig) =
+        appPreferences.updateSnrOmegaConfig(transform)
 
     // ========================================================================
     // DELEGATED PUBLIC API
@@ -2370,6 +2463,7 @@ class ChartViewModel @Inject constructor(
             // the preference flips, ProviderMarketWebSocket drops old-socket
             // events by route identity, so this second purge closes the window.
             repository.clearMarketDataCache()
+            snrOmega.reset()
             resetChartContext()
             refresh()
         }
@@ -2383,6 +2477,8 @@ class ChartViewModel @Inject constructor(
         aiCoordinator.lastAiCandlesHash = 0L
         smtContextKey = null
         smtContextCache = emptyMap()
+        snrHistoryJob?.cancel()
+        snrVetoedThrough = null
         dataController.resetPrimaryChartContext()
         multiChartController.resetPrimaryViewportState()
         _primaryViewport.value = null
@@ -2391,7 +2487,7 @@ class ChartViewModel @Inject constructor(
             candles = CandleSeries.EMPTY, dataSource = CandleSource.CACHED,
             dataFreshness = MarketDataFreshness.CACHED, dataAgeMs = null,
             showSymbolPicker = if (clearSymbolPicker) false else _uiState.value.showSymbolPicker,
-            aiDecision = null, confluence = null,
+            aiDecision = null, confluence = null, snrOmega = null,
             signals = emptyList(), liveSignalStats = LiveSignalPerformanceStats(),
             chartBacktest = ChartBacktestState(
                 selectedStrategy = _uiState.value.chartBacktest.selectedStrategy,

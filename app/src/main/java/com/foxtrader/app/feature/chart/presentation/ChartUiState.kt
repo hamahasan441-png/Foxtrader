@@ -1,6 +1,7 @@
 package com.foxtrader.app.feature.chart.presentation
 
 import androidx.compose.runtime.Immutable
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaFrame
 import com.foxtrader.app.domain.model.Bias
 import com.foxtrader.app.domain.model.BacktestChartMarker
 import com.foxtrader.app.domain.model.EquityPoint
@@ -101,6 +102,8 @@ data class IndicatorToggles(
     val highWin: Boolean = false,
     val sweepHunter: Boolean = false,
     val deepNumerology: Boolean = false,
+    /** SNR OMEGA. Its settings, including this switch, are stored in AppPreferences. */
+    val snrOmega: Boolean = false,
     val smcVisualMode: SmcVisualMode = SmcVisualMode.MINIMAL,
     val activeStrategy: StrategyType? = null,
     val activeBlueprintId: String? = null,
@@ -112,7 +115,7 @@ data class IndicatorToggles(
             ichimoku || keltner || donchian || pivotPoints || volumeProfile || marketProfile ||
             supportResistance || fibonacci || confluence || orderBlocks || fairValueGaps ||
             liquidity || sessions || structure || litX || lit || sms || smt || tradePro || binary3m ||
-            rsi || rsiOrderFlow || rsiReversal || liquiditySweep || virginWick || pivotSweepDivergence || valueAreaLiquidityRejection || amd || nascent || apex || compass || crucible || keystone || macd || volume || stochastic || obv || moneyFlowIndex || myfxbook || strongLevel || highWin || sweepHunter || deepNumerology ||
+            rsi || rsiOrderFlow || rsiReversal || liquiditySweep || virginWick || pivotSweepDivergence || valueAreaLiquidityRejection || amd || nascent || apex || compass || crucible || keystone || macd || volume || stochastic || obv || moneyFlowIndex || myfxbook || strongLevel || highWin || sweepHunter || deepNumerology || snrOmega ||
             activeStrategy != null || activeBlueprintId != null || allStrategies
 
     val smcSuiteActive: Boolean
@@ -322,6 +325,7 @@ data class ChartUiState(
      * Entries themselves travel as ordinary ChartSignals through the shared
      * signal layer; this carries only the pattern points behind them.
      */
+    val snrOmega: SnrOmegaFrame? = null,
     val rsiReversalSetups: ImmutableList<
         com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup,
         > = persistentListOf(),
