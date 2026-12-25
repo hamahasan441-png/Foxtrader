@@ -23,7 +23,11 @@ data class SnrVerdict(
     val readiness: SnrReadiness,
     val signal: SnrSignal?,
     val reasons: List<SnrRejection>,
-)
+) {
+    /** The signal, if its bar closed just now. Only such a signal may be announced. */
+    val freshSignal: SnrSignal?
+        get() = signal?.takeIf { SnrRejection.STALE_DATA !in reasons && SnrRejection.HISTORICAL !in reasons }
+}
 
 /**
  * Live conditions, kept outside the engine on purpose.

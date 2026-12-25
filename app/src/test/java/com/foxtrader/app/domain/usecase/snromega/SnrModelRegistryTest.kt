@@ -39,6 +39,17 @@ class SnrModelRegistryTest {
     }
 
     @Test
+    fun `the shipped holdout report says what the card says`() {
+        val report = SnrModelRegistry.holdoutReport
+        assertEquals(SnrOmegaConfig().version(), report.configVersion)
+        assertEquals(SNR_OMEGA_ENGINE_VERSION, report.engineVersion)
+        assertEquals(SnrEvidence.MODEL_VERSION, report.modelVersion)
+        assertEquals(card().validation.label, report.verdict)
+        assertEquals("a later engine does not inherit the result", SnrValidation.UNTESTED,
+            SnrModelRegistry.cardFor("XAUUSD", Timeframe.M5, "snr-omega-2", SnrEvidence.MODEL_VERSION, report.configVersion).validation)
+    }
+
+    @Test
     fun `view and alert choices keep the validated identity`() {
         val viewed = SnrOmegaConfig(enabled = true, visualMode = SnrVisualMode.RESEARCH, alertsEnabled = true, maxVisibleZones = 20)
         assertEquals(SnrModelRegistry.VALIDATED_CONFIG, viewed.version())

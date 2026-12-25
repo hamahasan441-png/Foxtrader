@@ -45,7 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -375,8 +375,9 @@ class AppPreferences @Inject constructor(
 
     /** The whole configuration is written as one value, so a crash cannot leave it half changed. */
     fun updateSnrOmegaConfig(transform: (SnrOmegaConfig) -> SnrOmegaConfig) {
-        val safe = _snrOmegaConfig.updateAndGet { transform(it).sanitized() }
-        scope.launch { context.dataStore.edit { it[KEY_SNR_OMEGA_CONFIG] = json.encodeToString(safe) } }
+        _snrOmegaConfig.update { transform(it).sanitized() }
+        // Reads the value when it writes, so two quick changes cannot be stored in the wrong order.
+        scope.launch { context.dataStore.edit { it[KEY_SNR_OMEGA_CONFIG] = json.encodeToString(_snrOmegaConfig.value) } }
     }
 
     fun setTradeProAlertRules(rules: List<AlertRule>) {

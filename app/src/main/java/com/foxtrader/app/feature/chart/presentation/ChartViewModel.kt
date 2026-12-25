@@ -114,6 +114,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import com.foxtrader.app.domain.repository.SnrReport
 import com.foxtrader.app.domain.usecase.snromega.SnrOmegaConfig
 import com.foxtrader.app.feature.snromega.presentation.SnrOmegaCoordinator
 import com.foxtrader.app.feature.snromega.presentation.SnrOmegaFrame
@@ -265,6 +266,9 @@ class ChartViewModel @Inject constructor(
     /** Closed bar the risk veto has judged last. Alerts wait for it. */
     private var snrVetoedThrough: Long? = null
     val snrOmegaConfig: StateFlow<SnrOmegaConfig> = appPreferences.snrOmegaConfig
+
+    private val _snrReports = MutableStateFlow<List<SnrReport>>(emptyList())
+    val snrReports: StateFlow<List<SnrReport>> = _snrReports.asStateFlow()
 
     /** Preserve an explicit user choice to keep streaming off across symbol changes. */
     private var liveUserOverrideOff = false
@@ -2399,6 +2403,10 @@ class ChartViewModel @Inject constructor(
         // silently skip the newly enabled indicator (see onOverlayConfigChanged).
         performanceMonitor.onOverlayConfigChanged()
         viewModelScope.launch { recomputeChart() }
+    }
+
+    fun loadSnrReports() {
+        viewModelScope.launch { containedOrNull { snrOmega.reports() }?.let { _snrReports.value = it } }
     }
 
     fun updateSnrOmegaConfig(transform: (SnrOmegaConfig) -> SnrOmegaConfig) =

@@ -103,6 +103,9 @@ import com.foxtrader.app.feature.chart.presentation.components.StrongLevelChartP
 import com.foxtrader.app.feature.chart.presentation.components.HighWinChartPanel
 import com.foxtrader.app.feature.chart.presentation.components.SweepHunterChartPanel
 import com.foxtrader.app.feature.chart.presentation.components.DeepNumerologyChartPanel
+import com.foxtrader.app.domain.model.SignalSource
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.foxtrader.app.feature.chart.presentation.components.SnrOmegaChartPanel
 import com.foxtrader.app.feature.deepnumerology.presentation.DeepNumerologyViewModel
 import com.foxtrader.app.feature.highwin.presentation.HighWinViewModel
 import com.foxtrader.app.feature.sweephunter.presentation.SweepHunterViewModel
@@ -175,6 +178,11 @@ fun ChartScreen(
         if (state.indicators.deepNumerology) deepNumerologyViewModel.start(state.symbol, state.timeframe) else deepNumerologyViewModel.stop()
     }
     val deepForChart = deepState.takeIf { it.symbol == state.symbol && it.timeframe == state.timeframe.label }
+    val snrConfig by viewModel.snrOmegaConfig.collectAsStateWithLifecycle()
+    val snrReports by viewModel.snrReports.collectAsStateWithLifecycle()
+    // Right after a switch the last frame still belongs to the previous chart.
+    val snrFrame = state.snrOmega?.takeIf { it.key.symbol == state.symbol && it.key.timeframe == state.timeframe }
+    var snrZoneId by rememberSaveable(state.symbol, state.timeframe, state.dataProvider) { mutableStateOf<String?>(null) }
     val multiChartState by viewModel.multiChartState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -229,9 +237,11 @@ fun ChartScreen(
         state.litSentiment,
         state.timeframe,
         state.barMode,
+        snrConfig.showSignals,
     ) {
         val selected = selectVisibleChartSignals(
-            signals = state.signals,
+            signals = if (snrConfig.showSignals) state.signals
+            else state.signals.filter { it.source != SignalSource.SNR_OMEGA },
             showSignalHistory = state.showSignalHistory,
             litAdventureEnabled = state.indicators.litX,
             litMayMadnessEnabled = state.indicators.lit,
@@ -519,6 +529,10 @@ fun ChartScreen(
                             sweepModes = sweepModes,
                             deepNumerologyAnalysis = deepForChart?.analysis,
                             deepNumerologySettings = deepSettings,
+                            snrAnalysis = snrFrame?.analysis,
+                            snrConfig = snrConfig,
+                            snrSelectedZoneId = snrZoneId,
+                            onSnrZoneSelected = { snrZoneId = it },
                             rsiReversalSetups = state.rsiReversalSetups,
                             supportResistanceZones = state.supportResistanceZones,
                             autoFibLevels = state.autoFibLevels,
@@ -622,6 +636,20 @@ fun ChartScreen(
                                     onUpdateSettings = deepNumerologyViewModel::updateSettings,
                                     onRunResearch = deepNumerologyViewModel::runResearchNow,
                                     onRemove = { viewModel.updateIndicators { it.copy(deepNumerology = false) } },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (state.indicators.snrOmega) {
+                                SnrOmegaChartPanel(
+                                    frame = snrFrame,
+                                    config = snrConfig,
+                                    selectedZoneId = snrZoneId,
+                                    reports = snrReports,
+                                    onSelectZone = { snrZoneId = it },
+                                    onUpdateConfig = viewModel::updateSnrOmegaConfig,
+                                    onLoadReports = viewModel::loadSnrReports,
+                                    timeBars = state.barMode == ChartBarMode.TIME,
+                                    onRemove = { viewModel.updateIndicators { it.copy(snrOmega = false) } },
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                             }

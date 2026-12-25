@@ -1,6 +1,8 @@
 package com.foxtrader.app.domain.usecase.snromega
 
 import com.foxtrader.app.domain.model.Timeframe
+import com.foxtrader.app.domain.repository.SnrReport
+import com.foxtrader.app.domain.repository.SnrReportKind
 
 /** What out-of-sample research says about one exact engine, model and configuration. */
 enum class SnrValidation(val label: String) {
@@ -38,6 +40,10 @@ object SnrModelRegistry {
     const val VALIDATED_SYMBOL = "XAUUSD"
     val VALIDATED_TIMEFRAME = Timeframe.M5
 
+    /** Written out, not taken from the code: a later version must not inherit this result. */
+    private const val HOLDOUT_ENGINE = "snr-omega-1.0.0"
+    private const val HOLDOUT_MODEL = "snr-evidence-1"
+
     /** Holdout 2024-07-01..2025-12-31, opened once, after code and settings were frozen. */
     object Holdout {
         const val TRADES = 70
@@ -50,8 +56,30 @@ object SnrModelRegistry {
         const val LONGEST_LOSING_STREAK = 9
     }
 
+    /** The holdout as a stored report. The fixed id keeps it a single row. */
+    val holdoutReport = SnrReport(
+        id = "holdout-$VALIDATED_CONFIG",
+        kind = SnrReportKind.VALIDATION,
+        createdAt = 1_798_156_800_000L, // 2026-12-25
+        engineVersion = HOLDOUT_ENGINE,
+        modelVersion = HOLDOUT_MODEL,
+        configVersion = VALIDATED_CONFIG,
+        dataset = "HistData XAUUSD M5 2024-07-01..2025-12-31",
+        verdict = SnrValidation.NO_EDGE_FOUND.label,
+        metrics = mapOf(
+            "trades" to Holdout.TRADES.toDouble(),
+            "winRate" to Holdout.WIN_RATE,
+            "netR" to Holdout.NET_R,
+            "netRLow" to Holdout.NET_R_LOW,
+            "netRHigh" to Holdout.NET_R_HIGH,
+            "profitFactor" to Holdout.PROFIT_FACTOR,
+            "maxDrawdownR" to Holdout.MAX_DRAWDOWN_R,
+            "losingStreak" to Holdout.LONGEST_LOSING_STREAK.toDouble(),
+        ),
+    )
+
     fun cardFor(symbol: String, timeframe: Timeframe, engine: String, model: String, config: String): SnrModelCard {
-        val tested = engine == SNR_OMEGA_ENGINE_VERSION && model == SnrEvidence.MODEL_VERSION &&
+        val tested = engine == HOLDOUT_ENGINE && model == HOLDOUT_MODEL &&
             config == VALIDATED_CONFIG && timeframe == VALIDATED_TIMEFRAME &&
             symbol.filter { it.isLetterOrDigit() }.uppercase().startsWith(VALIDATED_SYMBOL)
         return if (tested) {

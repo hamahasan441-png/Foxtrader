@@ -10,6 +10,7 @@ import com.foxtrader.app.domain.model.SignalIdentity
 import com.foxtrader.app.domain.model.SignalSource
 import com.foxtrader.app.domain.repository.SnrLiveRecord
 import com.foxtrader.app.domain.repository.SnrOmegaRepository
+import com.foxtrader.app.domain.repository.SnrReport
 import com.foxtrader.app.domain.usecase.ai.MarketExplanation
 import com.foxtrader.app.domain.usecase.signalintel.SignalFusionEngine
 import com.foxtrader.app.domain.usecase.snromega.SnrExecutionGate
@@ -192,8 +193,7 @@ class SnrOmegaCoordinator @Inject constructor(
         if (frame.status != SnrFrameStatus.READY) return@withContext
         val analysis = frame.analysis ?: return@withContext
         val verdict = frame.verdict ?: return@withContext
-        val fresh = verdict.signal
-            ?.takeIf { SnrRejection.STALE_DATA !in verdict.reasons && SnrRejection.HISTORICAL !in verdict.reasons }
+        val fresh = verdict.freshSignal
         val mayAlert = vetoChecked && config.alertsEnabled && SnrRejection.RISK_VETO !in verdict.reasons
         commitLock.withLock {
             if (committed?.first === analysis && committed?.second == mayAlert) return@withContext
@@ -210,6 +210,12 @@ class SnrOmegaCoordinator @Inject constructor(
     private suspend fun refreshAnnounced(key: SnrSeriesKey) {
         val rows = runCatchingUnlessCancelled { records.liveSignals(key.provider, key.symbol, key.timeframe, 0L) }
         announced = key to rows.orEmpty()
+    }
+
+    /** Stored experiments, with the holdout result that ships with the app among them. */
+    suspend fun reports(): List<SnrReport> {
+        records.addReport(SnrModelRegistry.holdoutReport)
+        return records.reports()
     }
 
     /** Forget cached history and results, after the data provider changed. */
