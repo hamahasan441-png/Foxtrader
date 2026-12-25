@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
-"""Standalone SQLite verification for FoxTrader Room migrations v1 -> v10.
+"""Standalone SQLite verification for FoxTrader Room migrations v1 -> v11.
 
 This intentionally does not depend on Gradle/Android. It mirrors the SQL in
 FoxDatabase.kt and verifies the safety properties we care about: user-authored
 rows survive, the unclassifiable legacy candle cache is cleared at v4, foreign
 keys/indexes exist, and v10 execution audit defaults preserve legacy rows.
+
+From v11 on nothing is mirrored by hand: the migration and the DAO queries are
+read out of the Kotlin sources and the result is compared with the schema that
+Room itself exported.
 """
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LOCAL = ROOT / "app/src/main/java/com/foxtrader/app/data/local"
 
 
 def cols(db: sqlite3.Connection, table: str) -> dict[str, tuple]:
@@ -18,6 +28,98 @@ def cols(db: sqlite3.Connection, table: str) -> dict[str, tuple]:
 
 def indexes(db: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in db.execute(f"PRAGMA index_list({table})")}
+
+
+def kotlin_strings(source: str) -> str:
+    """Value of a Kotlin string expression made of literals joined with +."""
+    return "".join(re.findall(r'"((?:[^"\\\\]|\\\\.)*)"', source))
+
+
+def migration_sql(name: str) -> list[str]:
+    """Every statement of one Migration object in FoxDatabase.kt, in order."""
+    text = (LOCAL / "FoxDatabase.kt").read_text()
+    body = text[text.index(f"val {name} ="):]
+    body = body[: body.index("\n        }\n")]
+    out = []
+    for raw in re.findall(r'execSQL\(\s*("""[\s\S]*?"""|(?:"[^"\n]*"\s*\+?\s*)+)', body):
+        out.append(raw.strip('"') if raw.startswith('"""') else kotlin_strings(raw))
+    return out
+
+
+def dao_query(dao: str, function: str) -> str:
+    """SQL of the @Query annotation in front of [function]."""
+    text = (LOCAL / "dao" / dao).read_text()
+    before = text[: re.search(rf"fun {function}\(", text).start()]
+    return kotlin_strings(before[before.rindex("@Query("):])
+
+
+def shape(db: sqlite3.Connection, table: str) -> tuple:
+    index_columns = {
+        row[1]: (row[2], tuple(c[2] for c in db.execute(f"PRAGMA index_info({row[1]})")))
+        for row in db.execute(f"PRAGMA index_list({table})")
+        if not row[1].startswith("sqlite_autoindex")
+    }
+    # name, type, not-null, default, primary-key position
+    return tuple(row[1:] for row in db.execute(f"PRAGMA table_info({table})")), index_columns
+
+
+def verify_v11(db: sqlite3.Connection) -> None:
+    before = {t: shape(db, t) for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for statement in migration_sql("MIGRATION_10_11"):
+        db.execute(statement)
+
+    exported = json.loads(next((ROOT / "app/schemas").rglob("11.json")).read_text())["database"]
+    fresh = sqlite3.connect(":memory:")
+    for entity in exported["entities"]:
+        table = entity["tableName"]
+        fresh.execute(entity["createSql"].replace("${TABLE_NAME}", table))
+        for index in entity["indices"]:
+            fresh.execute(index["createSql"].replace("${TABLE_NAME}", table))
+    added = [e["tableName"] for e in exported["entities"] if e["tableName"].startswith("snr_")]
+    assert len(added) == 8, added
+    for table in added:
+        assert shape(db, table) == shape(fresh, table), f"{table} differs from the entity"
+    for table, old in before.items():
+        assert shape(db, table) == old, f"{table} was changed by v11"
+
+    # A signal is announced once: not again for the same row, not again for the
+    # same zone under other settings, and never for a reconstructed one.
+    claim = dao_query("SnrOmegaDao.kt", "claimAlert")
+    columns = [row[1] for row in db.execute("PRAGMA table_info(snr_signals)")]
+
+    def signal(**values: object) -> None:
+        row = {c: "x" for c in columns}
+        row.update(alertedAt=None, origin="LIVE", zoneId="z1", direction="BULLISH", timestamp=1000)
+        row.update(values)
+        db.execute(
+            f"INSERT INTO snr_signals ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()),
+        )
+
+    def claimed(key: str, since: int = 900) -> int:
+        return db.execute(claim, {"key": key, "since": since, "now": 5000}).rowcount
+
+    signal(signalKey="live")
+    signal(signalKey="old", origin="HISTORICAL", zoneId="z2")
+    signal(signalKey="same-visit-other-settings", timestamp=1005)
+    signal(signalKey="same-zone-sell", direction="BEARISH")
+    signal(signalKey="same-zone-much-later", timestamp=9000)
+    assert claimed("old") == 0, "a reconstructed signal was announced"
+    assert claimed("live") == 1
+    assert claimed("live") == 0, "one signal was announced twice"
+    assert claimed("same-visit-other-settings") == 0, "a settings change repeated an alert"
+    assert claimed("same-zone-sell") == 1
+    assert claimed("same-zone-much-later", since=8900) == 1
+
+    # Retention removes the oldest reconstructions and never a live signal.
+    for i in range(5):
+        signal(signalKey=f"h{i}", origin="HISTORICAL", timestamp=10 + i)
+    db.execute(dao_query("SnrOmegaDao.kt", "pruneSignals"), {"keep": 3})
+    left = {row[0] for row in db.execute("SELECT signalKey FROM snr_signals")}
+    assert {"live", "same-zone-sell", "same-zone-much-later", "same-visit-other-settings"} <= left, left
+    assert {"old", "h4", "h3"} <= left and not {"h0", "h1"} & left, left
+    db.execute("INSERT INTO snr_signal_results (signalKey, exit, bars) VALUES ('gone','STOP',1), ('live','STOP',1)")
+    db.execute(dao_query("SnrOmegaDao.kt", "pruneResults"))
+    assert [r[0] for r in db.execute("SELECT signalKey FROM snr_signal_results")] == ["live"]
 
 
 def main() -> int:
@@ -181,11 +283,17 @@ def main() -> int:
     db.execute("DELETE FROM watchlists WHERE id='w1'")
     assert db.execute("SELECT COUNT(*) FROM watchlist_symbols WHERE watchlistId='w1'").fetchone()[0] == 0
 
-    print("ROOM_MIGRATION_V1_TO_V10: PASS")
+    # 10 -> 11
+    verify_v11(db)
+    assert db.execute("SELECT COUNT(*) FROM journal_entries WHERE id='j1'").fetchone()[0] == 1
+
+    print("ROOM_MIGRATION_V1_TO_V11: PASS")
     print("- legacy candle cache purged at v4: PASS")
     print("- journal/drawing/watchlist persistence: PASS")
     print("- watchlist FK cascade: PASS")
     print("- execution audit v8->v10 preservation/defaults/index: PASS")
+    print("- v11 matches Room's exported schema, older tables untouched: PASS")
+    print("- SNR OMEGA alert claim and retention queries: PASS")
     return 0
 
 
@@ -193,5 +301,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (AssertionError, sqlite3.Error) as exc:
-        print(f"ROOM_MIGRATION_V1_TO_V10: FAIL: {exc}", file=sys.stderr)
+        print(f"ROOM_MIGRATION_V1_TO_V11: FAIL: {exc}", file=sys.stderr)
         raise SystemExit(1)

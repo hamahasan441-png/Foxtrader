@@ -10,6 +10,7 @@ import com.foxtrader.app.data.local.dao.DrawingDao
 import com.foxtrader.app.data.local.dao.ExecutionAuditLogDao
 import com.foxtrader.app.data.local.dao.JournalDao
 import com.foxtrader.app.data.local.dao.LitXSignalDao
+import com.foxtrader.app.data.local.dao.SnrOmegaDao
 import com.foxtrader.app.data.local.dao.WatchlistDao
 import com.foxtrader.app.data.local.entity.AlertEntity
 import com.foxtrader.app.data.local.entity.CandleEntity
@@ -17,6 +18,14 @@ import com.foxtrader.app.data.local.entity.DrawingEntity
 import com.foxtrader.app.data.local.entity.ExecutionAuditLogEntity
 import com.foxtrader.app.data.local.entity.JournalEntity
 import com.foxtrader.app.data.local.entity.LitXSignalEntity
+import com.foxtrader.app.data.local.entity.SnrEncounterEntity
+import com.foxtrader.app.data.local.entity.SnrOutcomeEntity
+import com.foxtrader.app.data.local.entity.SnrReportEntity
+import com.foxtrader.app.data.local.entity.SnrSignalEntity
+import com.foxtrader.app.data.local.entity.SnrSignalResultEntity
+import com.foxtrader.app.data.local.entity.SnrSnapshotEntity
+import com.foxtrader.app.data.local.entity.SnrVersionEntity
+import com.foxtrader.app.data.local.entity.SnrZoneEntity
 import com.foxtrader.app.data.local.entity.WatchlistEntity
 import com.foxtrader.app.data.local.entity.WatchlistSymbolEntity
 
@@ -36,6 +45,7 @@ import com.foxtrader.app.data.local.entity.WatchlistSymbolEntity
  * - v8: adds execution_audit_log (append-only record of live order attempts).
  * - v9: adds execution_audit_log.realizedProfit (daily loss gate needs close P&L).
  * - v10: scopes execution audit rows to a broker account to prevent cross-account collisions.
+ * - v11: adds the snr_* tables (SNR OMEGA zones, predictions, signals, versions, reports).
  *
  * `exportSchema = true` writes the schema JSON to app/schemas/, which is what
  * makes MigrationTestHelper possible. Destructive fallback is deliberately NOT
@@ -53,8 +63,16 @@ import com.foxtrader.app.data.local.entity.WatchlistSymbolEntity
         WatchlistSymbolEntity::class,
         LitXSignalEntity::class,
         ExecutionAuditLogEntity::class,
+        SnrZoneEntity::class,
+        SnrEncounterEntity::class,
+        SnrSnapshotEntity::class,
+        SnrOutcomeEntity::class,
+        SnrSignalEntity::class,
+        SnrSignalResultEntity::class,
+        SnrVersionEntity::class,
+        SnrReportEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class FoxDatabase : RoomDatabase() {
@@ -65,6 +83,7 @@ abstract class FoxDatabase : RoomDatabase() {
     abstract fun watchlistDao(): WatchlistDao
     abstract fun litXSignalDao(): LitXSignalDao
     abstract fun executionAuditLogDao(): ExecutionAuditLogDao
+    abstract fun snrOmegaDao(): SnrOmegaDao
 
     companion object {
         const val NAME = "foxtrader.db"
@@ -343,6 +362,151 @@ abstract class FoxDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v10 -> v11: SNR OMEGA records. Only new tables; nothing existing is
+         * read, altered or copied, so user data cannot be affected.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_zones (
+                        id TEXT NOT NULL, configVersion TEXT NOT NULL, engineVersion TEXT NOT NULL,
+                        provider TEXT NOT NULL, symbol TEXT NOT NULL, timeframe TEXT NOT NULL,
+                        originTimeframe TEXT NOT NULL, role TEXT NOT NULL, pattern TEXT NOT NULL,
+                        lower REAL NOT NULL, upper REAL NOT NULL, originTimestamp INTEGER NOT NULL,
+                        confirmedTimestamp INTEGER, updatedTimestamp INTEGER NOT NULL,
+                        atrAtCreation REAL NOT NULL, touchCount INTEGER NOT NULL,
+                        encounterCount INTEGER NOT NULL, reactionsAtr TEXT NOT NULL,
+                        strength INTEGER NOT NULL, lifecycle TEXT NOT NULL,
+                        breakoutPressure INTEGER NOT NULL, reversalEvidence INTEGER NOT NULL,
+                        invalidation TEXT, parentId TEXT, transitions TEXT NOT NULL,
+                        PRIMARY KEY(id, configVersion)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_zones_provider_symbol_timeframe_configVersion_updatedTimestamp " +
+                        "ON snr_zones (provider, symbol, timeframe, configVersion, updatedTimestamp)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_zones_updatedTimestamp " +
+                        "ON snr_zones (updatedTimestamp)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_encounters (
+                        id TEXT NOT NULL, configVersion TEXT NOT NULL, zoneId TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL, startTimestamp INTEGER NOT NULL, endTimestamp INTEGER,
+                        bars INTEGER NOT NULL, maxPenetrationAtr REAL NOT NULL, swept INTEGER NOT NULL,
+                        reclaimed INTEGER NOT NULL, result TEXT NOT NULL, reactionAtr REAL,
+                        PRIMARY KEY(id, configVersion)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_encounters_zoneId_configVersion " +
+                        "ON snr_encounters (zoneId, configVersion)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_encounters_startTimestamp " +
+                        "ON snr_encounters (startTimestamp)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_snapshots (
+                        id TEXT NOT NULL, configVersion TEXT NOT NULL, engineVersion TEXT NOT NULL,
+                        modelVersion TEXT NOT NULL, zoneId TEXT NOT NULL, stage TEXT NOT NULL,
+                        episode INTEGER NOT NULL, timestamp INTEGER NOT NULL, price REAL NOT NULL,
+                        atr REAL NOT NULL, breakoutPressure INTEGER NOT NULL,
+                        reversalEvidence INTEGER NOT NULL, evidenceStatus TEXT NOT NULL,
+                        reachProbability REAL, breakoutProbability REAL, reversalProbability REAL,
+                        unresolvedProbability REAL, chanceReversal REAL, samples INTEGER,
+                        features TEXT NOT NULL, PRIMARY KEY(id, configVersion)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_snapshots_zoneId_configVersion " +
+                        "ON snr_snapshots (zoneId, configVersion)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_snapshots_timestamp " +
+                        "ON snr_snapshots (timestamp)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_outcomes (
+                        snapshotId TEXT NOT NULL, configVersion TEXT NOT NULL, zoneId TEXT NOT NULL,
+                        stage TEXT NOT NULL, reached INTEGER NOT NULL, outcome TEXT,
+                        ambiguous INTEGER NOT NULL, resolvedTimestamp INTEGER NOT NULL,
+                        barsToResolution INTEGER NOT NULL, PRIMARY KEY(snapshotId, configVersion)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_outcomes_resolvedTimestamp " +
+                        "ON snr_outcomes (resolvedTimestamp)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_signals (
+                        signalKey TEXT NOT NULL, engineId TEXT NOT NULL, engineVersion TEXT NOT NULL,
+                        modelVersion TEXT NOT NULL, configVersion TEXT NOT NULL, provider TEXT NOT NULL,
+                        symbol TEXT NOT NULL, timeframe TEXT NOT NULL, zoneId TEXT NOT NULL,
+                        encounterId TEXT NOT NULL, setup TEXT NOT NULL, style TEXT NOT NULL,
+                        direction TEXT NOT NULL, timestamp INTEGER NOT NULL, entry REAL NOT NULL,
+                        stopLoss REAL NOT NULL, takeProfit REAL NOT NULL, atr REAL NOT NULL,
+                        evidence INTEGER NOT NULL, zoneLower REAL NOT NULL, zoneUpper REAL NOT NULL,
+                        pattern TEXT NOT NULL, originTimeframe TEXT NOT NULL, reasons TEXT NOT NULL,
+                        origin TEXT NOT NULL, recordedAt INTEGER NOT NULL, alertedAt INTEGER,
+                        PRIMARY KEY(signalKey)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_signals_provider_symbol_timeframe_origin_timestamp " +
+                        "ON snr_signals (provider, symbol, timeframe, origin, timestamp)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_signals_origin_timestamp " +
+                        "ON snr_signals (origin, timestamp)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_signal_results (
+                        signalKey TEXT NOT NULL, exit TEXT NOT NULL, fillTimestamp INTEGER, fillPrice REAL,
+                        exitTimestamp INTEGER, exitPrice REAL, grossR REAL, bars INTEGER NOT NULL,
+                        PRIMARY KEY(signalKey)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_versions (
+                        configVersion TEXT NOT NULL, engineVersion TEXT NOT NULL,
+                        modelVersion TEXT NOT NULL, configJson TEXT NOT NULL, firstUsedAt INTEGER NOT NULL,
+                        PRIMARY KEY(configVersion, engineVersion, modelVersion)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS snr_reports (
+                        id TEXT NOT NULL, kind TEXT NOT NULL, createdAt INTEGER NOT NULL,
+                        engineVersion TEXT NOT NULL, modelVersion TEXT NOT NULL,
+                        configVersion TEXT NOT NULL, dataset TEXT NOT NULL, verdict TEXT NOT NULL,
+                        metrics TEXT NOT NULL, PRIMARY KEY(id)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_snr_reports_createdAt " +
+                        "ON snr_reports (createdAt)"
+                )
+            }
+        }
+
         val MIGRATIONS = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -353,6 +517,7 @@ abstract class FoxDatabase : RoomDatabase() {
             MIGRATION_7_8,
             MIGRATION_8_9,
             MIGRATION_9_10,
+            MIGRATION_10_11,
         )
     }
 }

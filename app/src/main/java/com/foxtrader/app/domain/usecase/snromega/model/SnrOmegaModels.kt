@@ -2,6 +2,7 @@ package com.foxtrader.app.domain.usecase.snromega.model
 
 import com.foxtrader.app.domain.model.Direction
 import com.foxtrader.app.domain.model.Timeframe
+import kotlinx.serialization.Serializable
 
 /** Which side of price a zone defends. */
 enum class SnrRole {
@@ -192,6 +193,7 @@ enum class SnrStage(val isPreArrival: Boolean) {
  * pre-arrival snapshot cannot carry. That is what makes leakage a compile-time
  * impossibility rather than a review item. NaN means "not measurable here".
  */
+@Serializable
 data class SnrApproachFeatures(
     // Zone
     val zoneAgeBars: Double,
@@ -234,6 +236,7 @@ data class SnrApproachFeatures(
 )
 
 /** Measurements that exist only once price has touched the zone. */
+@Serializable
 data class SnrContactFeatures(
     val barsInContact: Double,
     val penetrationAtr: Double,
