@@ -40,6 +40,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +61,7 @@ import com.foxtrader.app.domain.model.DataProvider
 import com.foxtrader.app.domain.model.Direction
 import com.foxtrader.app.domain.model.EquityPoint
 import com.foxtrader.app.domain.model.Timeframe
+import com.foxtrader.app.domain.repository.SnrReport
 import com.foxtrader.app.domain.usecase.backtest.BacktestAnalyticsReport
 import com.foxtrader.app.domain.usecase.backtest.LitXModeComparisonRunner
 import com.foxtrader.app.ui.theme.FoxAmber50
@@ -182,7 +184,10 @@ fun BacktestLabScreen(
 
                 binaryResult != null -> BinaryResultContent(binaryResult, state.analyticsReport)
 
-                result != null -> ResultContent(result = result, analytics = state.analyticsReport)
+                result != null -> {
+                    state.snrReport?.takeIf { state.isSnrOmega }?.let { SnrReportCard(it) }
+                    ResultContent(result = result, analytics = state.analyticsReport)
+                }
 
                 else -> LabCard {
                     Text(
@@ -247,6 +252,11 @@ private fun ConfigurationCard(
             style = MaterialTheme.typography.bodySmall,
             color = FoxNeutral60,
         )
+
+        if (state.isSnrOmega) {
+            Spacer(Modifier.height(12.dp))
+            SnrRunOptions(state, viewModel::setSnrMonths, viewModel::setSnrCostBp)
+        }
 
         Spacer(Modifier.height(14.dp))
         RiskSlider(state.riskPercent, viewModel::setRiskPercent)
@@ -595,7 +605,12 @@ private fun RecentTradesCard(result: BacktestResult) {
 }
 
 @Composable
-private fun MiniEquityCurve(points: List<EquityPoint>) {
+private fun MiniEquityCurve(all: List<EquityPoint>) {
+    // One point per bar: a long run would draw a hundred thousand segments per frame.
+    val points = remember(all) {
+        if (all.size <= MAX_CURVE_POINTS) all
+        else List(MAX_CURVE_POINTS) { all[(it.toLong() * all.lastIndex / (MAX_CURVE_POINTS - 1)).toInt()] }
+    }
     val minBalance = points.minOf { it.balance }
     val maxBalance = points.maxOf { it.balance }
     val span = (maxBalance - minBalance).takeIf { it > 0.0 } ?: 1.0
@@ -756,3 +771,54 @@ private fun signedPercent(value: Double): String = String.format(Locale.US, "%+.
 private fun money2(value: Double): String = String.format(Locale.US, "$%,.2f", value)
 private fun price(value: Double): String = String.format(Locale.US, "%.5f", value)
 private fun format(value: Double): String = String.format(Locale.US, "%.1f", value)
+
+private const val MAX_CURVE_POINTS = 1_000
+
+@Composable
+private fun SnrRunOptions(state: BacktestLabUiState, onMonths: (Int) -> Unit, onCost: (Double) -> Unit) {
+    Text(stringResource(R.string.snr_lab_period), fontSize = 12.sp, color = FoxNeutral60)
+    val label = BacktestLabUiState.SNR_MONTHS.associateWith { stringResource(R.string.snr_lab_months, it) }
+    ChipRow(
+        items = BacktestLabUiState.SNR_MONTHS,
+        selected = state.snrMonths,
+        label = { label.getValue(it) },
+        onSelect = onMonths,
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(R.string.snr_lab_cost), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            stringResource(R.string.snr_lab_cost_value, state.effectiveSnrCostBp),
+            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = FoxAmber50,
+        )
+    }
+    Slider(
+        value = state.effectiveSnrCostBp.toFloat(),
+        onValueChange = { onCost(Math.round(it * 2f) / 2.0) },
+        valueRange = 0f..30f,
+        colors = SliderDefaults.colors(thumbColor = FoxAmber50, activeTrackColor = FoxAmber50),
+    )
+    Text(stringResource(R.string.snr_lab_cost_note), style = MaterialTheme.typography.bodySmall, color = FoxNeutral60)
+}
+
+@Composable
+private fun SnrReportCard(report: SnrReport) {
+    LabCard {
+        SectionTitle(report.verdict)
+        Spacer(Modifier.height(8.dp))
+        val m = report.metrics
+        val lines = listOfNotNull(
+            report.dataset,
+            stringResource(R.string.snr_lab_bars, m["bars"]?.toInt() ?: 0, m["missingBars"]?.toInt() ?: 0),
+            m["netR"]?.let { net ->
+                val low = m["netRLow"]
+                val high = m["netRHigh"]
+                if (low == null || high == null) stringResource(R.string.snr_lab_net, net)
+                else stringResource(R.string.snr_lab_net_interval, net, low, high)
+            },
+            stringResource(R.string.snr_lab_risk, m["maxDrawdownR"] ?: 0.0, m["losingStreak"]?.toInt() ?: 0),
+            stringResource(R.string.snr_lab_seen),
+        )
+        lines.forEach { Text(it, fontSize = 12.sp, color = FoxNeutral60) }
+    }
+}

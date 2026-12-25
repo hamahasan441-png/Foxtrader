@@ -61,6 +61,7 @@ import com.foxtrader.app.feature.chart.presentation.components.layers.drawBollin
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawCandleLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawCrosshairLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawHighWinOverlay
+import com.foxtrader.app.feature.chart.presentation.components.layers.drawSnrOmega
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawSyncedCrosshairLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawGridLayer
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawRsiReversalDebugPoints
@@ -91,6 +92,10 @@ import com.foxtrader.app.domain.usecase.signalintel.AccumulationManipulationDist
 import com.foxtrader.app.feature.chart.presentation.components.layers.drawBacktestMarkers
 import com.foxtrader.app.ui.theme.FoxNeutral0
 import kotlin.math.max
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaView
+
+/** Extra reach above and below a thin zone, so a finger can hit it. */
+private const val SNR_TAP_SLACK_DP = 6
 
 private val AxisLabelArgb = android.graphics.Color.parseColor("#99999F")
 private val OhlcLabelArgb = android.graphics.Color.parseColor("#C4C9D4")
@@ -181,6 +186,10 @@ fun CandleChart(
     deepNumerologyAnalysis: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyAnalysis? = null,
     deepNumerologySettings: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings? = null,
     deepNumerologyActionable: Boolean = true,
+    snrAnalysis: com.foxtrader.app.domain.usecase.snromega.model.SnrOmegaAnalysis? = null,
+    snrConfig: com.foxtrader.app.domain.usecase.snromega.SnrOmegaConfig? = null,
+    snrSelectedZoneId: String? = null,
+    onSnrZoneSelected: (String?) -> Unit = {},
     rsiReversalSetups: List<com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSetup> = emptyList(),
     supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     autoFibLevels: ImmutableList<FibonacciEngine.FibLevel> = persistentListOf(),
@@ -510,6 +519,14 @@ fun CandleChart(
     // Keep candles reference fresh for gesture/fling handlers without restarting them.
     val currentCandles = rememberUpdatedState(candles)
 
+    // Drawn and tappable zones are one list, so a tap cannot select a hidden zone.
+    val snrZones = remember(snrAnalysis, snrConfig, indicators.snrOmega) {
+        if (!indicators.snrOmega || snrAnalysis == null || snrConfig == null) emptyList()
+        else SnrOmegaView.zones(snrAnalysis, snrConfig)
+    }
+    val currentSnrZones = rememberUpdatedState(snrZones)
+    val currentSnrSelection = rememberUpdatedState(onSnrZoneSelected)
+
     // ------------------------------------------------------------------------
     // FLING ANIMATION LOOP (DEVELOPMENT.md §4.9)
     // ------------------------------------------------------------------------
@@ -657,9 +674,24 @@ fun CandleChart(
                         publishViewportState()
                         invalidateTick++
                     },
-                    onTap = {
+                    onTap = { offset ->
+                        val hadCrosshair = viewport.crosshairActive
                         viewport.crosshairActive = false
                         onCrosshairTimestampChange(null)
+                        // The first tap still only dismisses the crosshair.
+                        val zones = currentSnrZones.value
+                        if (!hadCrosshair && zones.isNotEmpty()) {
+                            val cw = viewport.chartWidth(size.width.toFloat())
+                            val ch = viewport.chartHeight(size.height.toFloat())
+                            val candleList = currentCandles.value
+                            val index = viewport.indexForX(offset.x, cw).toInt()
+                            val time = candleList.getOrNull(index)?.timestamp ?: candleList.lastOrNull()?.timestamp
+                            val price = viewport.priceForY(offset.y, ch)
+                            val slack = kotlin.math.abs(price - viewport.priceForY(offset.y + SNR_TAP_SLACK_DP.dp.toPx(), ch))
+                            if (time != null && offset.x <= cw && offset.y <= ch && price.isFinite() && slack.isFinite()) {
+                                currentSnrSelection.value(SnrOmegaView.zoneAt(zones, price, time, slack)?.id)
+                            }
+                        }
                         invalidateTick++
                     },
                 )
@@ -765,6 +797,22 @@ fun CandleChart(
         ) {
             clipRect(right = cw, bottom = ch) {
                 drawRsiReversalDebugPoints(rsiReversalSetups, viewport, cw, ch, amdLabelPaint)
+            }
+        }
+
+        if (snrAnalysis != null && snrConfig != null && indicators.snrOmega && quality.structureAnnotations) {
+            clipRect(right = cw, bottom = ch) {
+                drawSnrOmega(
+                    analysis = snrAnalysis,
+                    zones = snrZones,
+                    config = snrConfig,
+                    selectedZoneId = snrSelectedZoneId,
+                    candles = candles,
+                    viewport = viewport,
+                    cw = cw,
+                    ch = ch,
+                    labelPaint = amdLabelPaint,
+                )
             }
         }
 

@@ -165,6 +165,7 @@ internal fun DrawScope.drawSignalMarkers(
                 SignalSource.COMPASS -> "CMP"
                 SignalSource.CRUCIBLE -> "CRU"
                 SignalSource.KEYSTONE -> "KEY"
+                SignalSource.SNR_OMEGA -> "SNR"
                 SignalSource.BINARY3M -> "B3"
                 SignalSource.STRATEGY -> "ST"
             }
@@ -183,8 +184,10 @@ internal fun DrawScope.drawSignalMarkers(
                 chartHeight = ch,
             )?.let { safeLabelY ->
                 val crowd = signal.sentimentNote?.let { " · $it" }.orEmpty()
+                // An evidence score must not read like a chance of winning.
+                val unit = if (signal.source == SignalSource.SNR_OMEGA) "/100" else "%"
                 drawContext.canvas.nativeCanvas.drawText(
-                    "$letter $confidencePercent%$crowd",
+                    "$letter $confidencePercent$unit$crowd",
                     x,
                     safeLabelY,
                     LiveSignalLabelPaint,

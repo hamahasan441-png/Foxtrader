@@ -11,6 +11,7 @@ import com.foxtrader.app.domain.usecase.backtest.AiScoredBacktestEngine
 import com.foxtrader.app.domain.usecase.backtest.StrategyFunction
 import com.foxtrader.app.domain.usecase.indicators.TechnicalIndicators
 import com.foxtrader.app.domain.usecase.watchlist.ActiveWatchlistSymbols
+import com.foxtrader.app.feature.snromega.presentation.SnrOmegaScanner
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,7 @@ class StrategiesViewModel @Inject constructor(
     private val signalScanner: StrategySignalScanner,
     private val aiBacktestEngine: AiScoredBacktestEngine,
     private val mtfContextProvider: MtfContextProvider,
+    private val snrOmegaScanner: SnrOmegaScanner,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StrategiesUiState())
@@ -51,6 +53,7 @@ class StrategiesViewModel @Inject constructor(
                     if (candles.size < 50) continue
                     val htfCandles = mtfContextProvider.getHtfContext(ws.symbol, Timeframe.H1)
                     signals += signalScanner.detect(ws.symbol, candles, htfCandles)
+                    snrOmega(ws.symbol)?.let { signals += it }
                 }
 
                 signals.sortByDescending { it.confidence }
@@ -68,6 +71,30 @@ class StrategiesViewModel @Inject constructor(
                 _uiState.update { it.copy(isScanning = false, error = e.message) }
             }
         }
+    }
+
+    /** One symbol without SNR OMEGA history must not end the scan of the others. */
+    private suspend fun snrOmega(symbol: String): StrategySignalItem? = try {
+        snrOmegaScanner.scan(symbol, Timeframe.H1)?.let { (signal, card) ->
+            StrategySignalItem(
+                id = signal.id,
+                symbol = symbol,
+                strategyName = "SNR OMEGA ${signal.setup.label}",
+                direction = signal.direction,
+                confidence = signal.evidence,
+                entry = signal.entry,
+                stopLoss = signal.stopLoss,
+                takeProfit = signal.takeProfit,
+                riskReward = signal.rewardRisk,
+                signalProvider = "SNR OMEGA",
+                note = "${card.validation.label}. The number is a score, not a probability.",
+                isScore = true,
+            )
+        }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun runAiBacktest() {

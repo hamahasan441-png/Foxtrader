@@ -48,6 +48,14 @@ FoxTrader supports multiple market-data providers and native Deriv Options (`api
 - Directional bias engine (BULLISH / BEARISH / NEUTRAL)
 - Zero look-ahead — only uses confirmed past data
 
+### SNR OMEGA (support and resistance)
+- Higher-timeframe zones with a tracked life: fresh, tested, weakening, broken, flipped
+- Records a prediction before price arrives and compares it with what happened
+- One engine for the chart, replay, scanner and Backtest Lab; closed candles only, nothing repaints
+- **Tested on 18 unseen months of XAUUSD M5: no edge found.** It has no vote in any trading decision
+- The SNRZ textbook patterns are not included, because their source document is missing
+- Details: [implementation](SNR_OMEGA_IMPLEMENTATION.md), [validation](SNR_OMEGA_VALIDATION.md)
+
 ### Technical Indicators
 - EMA, SMA, VWAP
 - RSI, MACD, ADX (+DI/-DI)

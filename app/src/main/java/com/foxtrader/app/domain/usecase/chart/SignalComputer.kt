@@ -283,6 +283,7 @@ class SignalComputer @Inject constructor(
         SignalSource.COMPASS -> 98
         SignalSource.CRUCIBLE -> 95
         SignalSource.KEYSTONE -> 96
+        SignalSource.SNR_OMEGA -> 86
         SignalSource.SMT -> 85
         SignalSource.TRADEPRO -> 80
         SignalSource.BINARY3M -> 70
@@ -314,7 +315,7 @@ class SignalComputer @Inject constructor(
             signals
                 .filter { it.isLive && it.source != SignalSource.BINARY3M &&
                         it.source != SignalSource.APEX && it.source != SignalSource.COMPASS &&
-                        it.source != SignalSource.CRUCIBLE
+                        it.source != SignalSource.CRUCIBLE && it.source != SignalSource.SNR_OMEGA
                 }
                 .groupBy { it.direction }
                 .mapValues { (_, group) -> group.map { evidenceReducer.family(it.source) }.toSet() }
@@ -336,6 +337,9 @@ class SignalComputer @Inject constructor(
             // mined from the same features the other engines read, so it is
             // neither independent of them nor improvable by their agreement.
             if (signal.source == SignalSource.CRUCIBLE) return@map signal
+            // SNR OMEGA showed no edge out of sample. Until it does, it neither
+            // reinforces another engine nor borrows confidence from one.
+            if (signal.source == SignalSource.SNR_OMEGA) return@map signal
             // TradePro confidence has already been adjusted by the Phase-13
             // fusion engine. Do not apply a second chart-level boost.
             if (phase13TradeProAlreadyFused && signal.source == SignalSource.TRADEPRO) return@map signal

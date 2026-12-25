@@ -30,6 +30,19 @@ class SignalFusionEngine @Inject constructor(
         val fusion: SignalFusionResult,
     )
 
+    /**
+     * An SNR OMEGA signal confirmed on the newest closed bar.
+     *
+     * Always listed for audit. It only enters the score when [mayVote] is true,
+     * which its model card grants after a passed holdout and nothing else does.
+     */
+    data class SnrOmegaEvidence(
+        val direction: Direction,
+        val score: Int,
+        val mayVote: Boolean,
+        val detail: String,
+    )
+
     fun fuse(
         tradePro: TradeProAnalysis?,
         litX: LitXAnalysis?,
@@ -37,6 +50,7 @@ class SignalFusionEngine @Inject constructor(
         sms: SmsAnalysis?,
         smt: List<SmtDivergenceDetector.SmtDivergence>,
         latestConfirmedIndex: Int,
+        snrOmega: SnrOmegaEvidence? = null,
     ): Output {
         val latestSmt = smt
             .filter { it.confirmationIndex <= latestConfirmedIndex }
@@ -58,6 +72,9 @@ class SignalFusionEngine @Inject constructor(
             }
             latestSmt?.let {
                 add(SignalFusionComponent("SMT", it.direction, it.confidence.roundToInt().coerceIn(0, 100), true, it.peerSymbol))
+            }
+            snrOmega?.let {
+                add(SignalFusionComponent(SNR_OMEGA, it.direction, it.score.coerceIn(0, 100), it.mayVote, it.detail))
             }
         }
 
@@ -180,15 +197,17 @@ class SignalFusionEngine @Inject constructor(
         "SMS" -> 1.20
         "SMT" -> 1.10
         "TradePro" -> 1.30
+        SNR_OMEGA -> 0.80
         else -> 1.0
     }
 
-    private companion object {
-        const val SMT_MAX_AGE_BARS = 6
-        const val HARD_CONFLICT_SCORE = 82
-        const val HARD_CONFLICT_RATIO = 0.38
-        const val DIRECTION_BALANCE_RATIO = 0.82
-        const val STRONG_SCORE = 80
-        const val MIN_EXECUTE_FUSION_SCORE = 68
+    companion object {
+        const val SNR_OMEGA = "SNR OMEGA"
+        private const val SMT_MAX_AGE_BARS = 6
+        private const val HARD_CONFLICT_SCORE = 82
+        private const val HARD_CONFLICT_RATIO = 0.38
+        private const val DIRECTION_BALANCE_RATIO = 0.82
+        private const val STRONG_SCORE = 80
+        private const val MIN_EXECUTE_FUSION_SCORE = 68
     }
 }

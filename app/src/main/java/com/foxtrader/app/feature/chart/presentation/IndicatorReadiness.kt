@@ -162,6 +162,12 @@ enum class ChartStudyId(
         requiresTimeAxis = true,
         contextHint = "20 numerical engines, M1 to D1. Experimental, signals only",
     ),
+    SNR_OMEGA(
+        "SNR OMEGA",
+        0,
+        requiresTimeAxis = true,
+        contextHint = "Higher-timeframe zones. Loads its own history. Tested on gold: no edge found",
+    ),
 }
 
 enum class IndicatorReadinessLevel { READY, WARMING, INCOMPATIBLE }

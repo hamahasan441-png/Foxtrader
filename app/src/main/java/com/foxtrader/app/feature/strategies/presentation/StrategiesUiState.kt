@@ -21,6 +21,8 @@ data class StrategySignalItem(
     val riskReward: Double,
     val signalProvider: String = "",
     val note: String = "",
+    /** [confidence] is a rule score and must not be shown as a percentage. */
+    val isScore: Boolean = false,
 )
 
 /**

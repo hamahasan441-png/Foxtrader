@@ -23,6 +23,7 @@ class BacktestLabStrategyScopeTest {
                 BacktestStrategyTemplate.COMPASS,
                 BacktestStrategyTemplate.CRUCIBLE,
                 BacktestStrategyTemplate.KEYSTONE,
+                BacktestStrategyTemplate.SNR_OMEGA,
             ),
             BacktestStrategyTemplate.primaryEntries,
         )

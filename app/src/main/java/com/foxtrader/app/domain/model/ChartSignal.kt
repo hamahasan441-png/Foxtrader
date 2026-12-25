@@ -136,6 +136,13 @@ enum class SignalSource {
      */
     KEYSTONE,
 
+    /**
+     * SNR OMEGA: a confirmed rejection at, or accepted break of, a causal
+     * support or resistance zone. Its confidence is an evidence score, not a
+     * probability, and it never counts towards another engine's confluence.
+     */
+    SNR_OMEGA,
+
     /** A rule from the backtestable [com.foxtrader.app.domain.usecase.strategies.StrategyLibrary]. */
     STRATEGY,
 }

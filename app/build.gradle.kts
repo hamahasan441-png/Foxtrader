@@ -440,6 +440,11 @@ tasks.matching {
     enabled = false
 }
 
+// Only the SNR OMEGA research harness needs this: it folds years of candles at once.
+tasks.withType<Test>().configureEach {
+    if (!System.getenv("SNR_RESEARCH_CSV").isNullOrBlank()) maxHeapSize = "3g"
+}
+
 tasks.matching { it.name == "assembleDebug" || it.name == "testDebugUnitTest" }
     .configureEach {
         dependsOn(appWideHygiene)

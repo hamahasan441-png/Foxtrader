@@ -9,6 +9,7 @@ import com.foxtrader.app.data.local.dao.DrawingDao
 import com.foxtrader.app.data.local.dao.ExecutionAuditLogDao
 import com.foxtrader.app.data.local.dao.JournalDao
 import com.foxtrader.app.data.local.dao.LitXSignalDao
+import com.foxtrader.app.data.local.dao.SnrOmegaDao
 import com.foxtrader.app.data.local.dao.WatchlistDao
 import dagger.Module
 import dagger.Provides
@@ -53,4 +54,7 @@ object DatabaseModule {
 
     @Provides
     fun provideExecutionAuditLogDao(db: FoxDatabase): ExecutionAuditLogDao = db.executionAuditLogDao()
+
+    @Provides
+    fun provideSnrOmegaDao(db: FoxDatabase): SnrOmegaDao = db.snrOmegaDao()
 }

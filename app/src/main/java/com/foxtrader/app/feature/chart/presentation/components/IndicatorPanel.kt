@@ -170,6 +170,9 @@ fun IndicatorPanel(
                         StudyItem("Deep Numerology (20 engines)", ChartStudyId.DEEP_NUMEROLOGY, toggles.deepNumerology) { t ->
                             t.copy(deepNumerology = !t.deepNumerology)
                         },
+                        StudyItem("SNR OMEGA (support / resistance)", ChartStudyId.SNR_OMEGA, toggles.snrOmega) { t ->
+                            t.copy(snrOmega = !t.snrOmega)
+                        },
                     ),
                     onToggle = guardedToggle,
                 )

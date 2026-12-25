@@ -424,4 +424,35 @@ class FoxDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migration10To11_addsSnrOmega_withoutTouchingOlderRows() {
+        val db = openRaw(10) { d ->
+            d.execSQL(DDL_CANDLES_V1)
+            d.execSQL(DDL_CANDLES_INDEX_V1)
+            FoxDatabase.MIGRATION_1_2.migrate(d)
+            FoxDatabase.MIGRATION_2_3.migrate(d)
+            FoxDatabase.MIGRATION_3_4.migrate(d)
+            FoxDatabase.MIGRATION_4_5.migrate(d)
+            FoxDatabase.MIGRATION_5_6.migrate(d)
+            FoxDatabase.MIGRATION_6_7.migrate(d)
+            FoxDatabase.MIGRATION_7_8.migrate(d)
+            FoxDatabase.MIGRATION_8_9.migrate(d)
+            FoxDatabase.MIGRATION_9_10.migrate(d)
+        }
+        db.execSQL(
+            "INSERT INTO execution_audit_log " +
+                "(idempotencyKey, status, symbol, direction, volume, entryPrice, stopLoss, takeProfit, orderId, reasons, " +
+                "timestamp, realizedProfit, executionScope, operationTag) " +
+                "VALUES ('kept', 'FILLED', 'XAUUSD', 'BULLISH', 0.1, 2000.0, NULL, NULL, NULL, '', 1000, NULL, '', 'OPEN')"
+        )
+
+        FoxDatabase.MIGRATION_10_11.migrate(db)
+
+        assertEquals(1, db.countOf("execution_audit_log"))
+        listOf(
+            "snr_zones", "snr_encounters", "snr_snapshots", "snr_outcomes",
+            "snr_signals", "snr_signal_results", "snr_versions", "snr_reports",
+        ).forEach { assertEquals(it, 0, db.countOf(it)) }
+        db.close()
+    }
 }
