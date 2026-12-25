@@ -162,14 +162,16 @@ object NumerologyValidation {
 
     /**
      * Ablation of one zone: how much the resonance score drops without [engine].
-     * The remaining components are unchanged; only convergence moves.
+     * The remaining components are unchanged; convergence moves only when the
+     * removed engine was the last member of its independent evidence family, so
+     * a correlated formula shows zero incremental contribution.
      */
     fun ablate(zone: ResonanceZone, engine: NumerologyEngine): AblationResult? {
         if (engine !in zone.engines) return null
-        val remaining = zone.engines.size - 1
-        val conv = if (remaining <= 0) 0.0 else ResonanceScoring.convergence(remaining)
+        val remaining = zone.engines - engine
+        val conv = ResonanceScoring.convergenceFamilies(independentFamilies(remaining))
         val without = ResonanceScoring.score(conv, zone.reliability, zone.phaseAlignment, zone.stability)
-        return AblationResult(engine, without, zone.score - without)
+        return AblationResult(engine, without, (zone.score - without).coerceAtLeast(0.0))
     }
 
     /** Ablation list for every engine in the zone, largest contribution first. */

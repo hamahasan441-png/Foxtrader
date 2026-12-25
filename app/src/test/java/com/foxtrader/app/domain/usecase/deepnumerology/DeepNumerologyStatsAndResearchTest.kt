@@ -53,7 +53,8 @@ class DeepNumerologyStatsAndResearchTest {
         target = 103.0,
         horizonBars = horizonBars,
         expiryTimeMs = confirmationTimeMs + horizonBars * barMs,
-        spread = 0.0,
+        // V3 gate: evidence needs recorded trading costs, so fixtures carry a spread.
+        spread = 0.05,
         commission = 0.0,
         phaseAtCreation = NumerologyPhase.CONFIRMATION,
         validatedAtCreation = false,

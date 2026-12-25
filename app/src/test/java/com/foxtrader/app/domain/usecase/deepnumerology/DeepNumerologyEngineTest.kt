@@ -168,7 +168,15 @@ class DeepNumerologyEngineTest {
     fun archiveMergePreservesFirstShownRecordAndOnlyFillsOpenOutcomes() {
         val analysis = analyse(candles(620))
         val first = analysis.signals.first { !it.isOpen }
-        val open = analysis.signals.last()
+        // The newest closed bar does not always confirm a signal in V3, so build an open record explicitly.
+        val open = analysis.signals.last().copy(
+            outcome = SignalOutcome.UNRESOLVED,
+            phase = NumerologyPhase.CONFIRMATION,
+            resolvedAtMs = null,
+            exitPrice = null,
+            rGross = null,
+            rNet = null,
+        )
         val resolved = first.copy(outcome = SignalOutcome.WIN, phase = NumerologyPhase.RESOLVED, rGross = 1.0, rNet = 0.9, exitPrice = first.target, resolvedAtMs = first.expiryTimeMs)
 
         val previous = DeepNumerologyArchive(signals = listOf(resolved, open), forecasts = analysis.forecasts.take(1))

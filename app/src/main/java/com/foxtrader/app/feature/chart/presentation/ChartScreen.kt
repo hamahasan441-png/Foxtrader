@@ -529,6 +529,7 @@ fun ChartScreen(
                             sweepModes = sweepModes,
                             deepNumerologyAnalysis = deepForChart?.analysis,
                             deepNumerologySettings = deepSettings,
+                            deepNumerologyActionable = deepForChart?.actionable == true,
                             snrAnalysis = snrFrame?.analysis,
                             snrConfig = snrConfig,
                             snrSelectedZoneId = snrZoneId,

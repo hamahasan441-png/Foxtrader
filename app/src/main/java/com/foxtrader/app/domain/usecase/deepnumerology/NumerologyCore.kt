@@ -208,7 +208,18 @@ object Primes {
 
     fun sieve(limit: Int): IntArray {
         if (limit <= 0) return IntArray(0)
-        if (limit <= CACHE_LIMIT) return cached.filter { it <= limit }.toIntArray()
+        if (limit <= CACHE_LIMIT) {
+            // Binary search in the shared sieve and slice only the prefix: the old
+            // filter over all 60k cached primes ran on every projection of every bar.
+            val p = cached
+            var lo = 0
+            var hi = p.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (p[mid] <= limit) lo = mid + 1 else hi = mid
+            }
+            return p.copyOf(lo)
+        }
         return sieveRaw(limit)
     }
 

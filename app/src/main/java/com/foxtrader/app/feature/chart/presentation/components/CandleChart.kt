@@ -185,6 +185,7 @@ fun CandleChart(
     sweepModes: Set<com.foxtrader.app.domain.usecase.sweephunter.SweepMode> = emptySet(),
     deepNumerologyAnalysis: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologyAnalysis? = null,
     deepNumerologySettings: com.foxtrader.app.domain.usecase.deepnumerology.DeepNumerologySettings? = null,
+    deepNumerologyActionable: Boolean = true,
     snrAnalysis: com.foxtrader.app.domain.usecase.snromega.model.SnrOmegaAnalysis? = null,
     snrConfig: com.foxtrader.app.domain.usecase.snromega.SnrOmegaConfig? = null,
     snrSelectedZoneId: String? = null,
@@ -862,6 +863,7 @@ fun CandleChart(
                     cw = cw,
                     ch = ch,
                     labelPaint = amdLabelPaint,
+                    dataActionable = deepNumerologyActionable,
                 )
             }
         }

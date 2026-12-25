@@ -1,6 +1,8 @@
 package com.foxtrader.app.feature.highwin.presentation
 
 import com.foxtrader.app.domain.model.Candle
+import com.foxtrader.app.domain.model.CandleSource
+import com.foxtrader.app.domain.model.MarketDataStateClassifier
 import com.foxtrader.app.domain.model.SourcedCandles
 import com.foxtrader.app.domain.model.Timeframe
 import com.foxtrader.app.domain.repository.MarketRepository
@@ -27,6 +29,9 @@ internal class ClosedCandleFeed(
     /** When to ask for older history again after the provider had none or failed. */
     private var olderRetryMs = 0L
     private val barMs = timeframe.minutes * MINUTE_MS
+    /** Provenance of the newest page: LIVE from a provider, CACHED from the local store. */
+    @Volatile
+    private var lastSource: CandleSource? = null
 
     /** Calls [analyse] whenever the candles changed, until cancelled. */
     suspend fun follow(report: (HighWinSource) -> Unit, analyse: suspend (List<Candle>) -> Unit) {
@@ -37,6 +42,8 @@ internal class ClosedCandleFeed(
             val newestMs = candles.lastOrNull()?.timestamp
             try {
                 download()
+                // Report freshness before analysis so a scan of stale data is never marked LIVE.
+                report(sourceNow(error = null))
                 val key = candles.lastOrNull()?.let { it.timestamp to candles.size }
                 if (key != null && key != analysed) {
                     analyse(candles)
@@ -47,13 +54,35 @@ internal class ClosedCandleFeed(
             } catch (e: Exception) {
                 error = e.message?.takeIf { it.isNotBlank() } ?: "Candles could not be loaded."
             }
-            report(HighWinSource(candles.size, loading = false, error = error))
+            report(sourceNow(error))
             // A closed market or a failing provider is asked less and less often.
             val newer = candles.lastOrNull()?.timestamp != newestMs
             pauseMs = if (newer) MIN_PAUSE_MS else (pauseMs * 2).coerceAtMost(MAX_PAUSE_MS)
             val dueMs = (candles.lastOrNull()?.timestamp ?: 0L) + 2 * barMs + StrongLevelClosedCandles.DEFAULT_GRACE_MS
             delay(maxOf(dueMs - System.currentTimeMillis(), if (newer) MIN_PAUSE_MS else pauseMs))
         }
+    }
+
+    /** Freshness state computed from the newest closed bar and the latest fetch result. */
+    private fun sourceNow(error: String?): HighWinSource {
+        val now = System.currentTimeMillis()
+        val lastClose = candles.lastOrNull()?.let { it.timestamp + barMs }
+        val state = MarketDataStateClassifier.classify(
+            nowMs = now,
+            lastClosedBarCloseMs = lastClose,
+            barMs = barMs,
+            fetchFailed = error != null,
+            fromCache = lastSource == CandleSource.CACHED,
+            hasData = candles.isNotEmpty(),
+        )
+        return HighWinSource(
+            candles = candles.size,
+            loading = false,
+            error = error,
+            state = state,
+            lastUpdateMs = lastClose ?: 0L,
+            ageMs = MarketDataStateClassifier.ageMs(now, lastClose),
+        )
     }
 
     /**
@@ -65,6 +94,7 @@ internal class ClosedCandleFeed(
         val missing = (now - (candles.lastOrNull()?.timestamp ?: 0L)) / barMs + OVERLAP
         val page = repository.loadOlderCandles(symbol, timeframe, now, missing.coerceAtMost(PAGE.toLong()).toInt()).getOrThrow()
         check(!page.isSynthetic) { "Sample data is not analysed. Choose a real data provider." }
+        lastSource = page.source
         var all = mergeCandles(candles, closedCandles(page, timeframe))
         repeat(MAX_PAGES) {
             val first = all.firstOrNull()?.timestamp
