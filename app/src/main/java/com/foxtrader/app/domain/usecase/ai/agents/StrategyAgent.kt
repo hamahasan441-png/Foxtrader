@@ -131,6 +131,7 @@ class StrategyAgent @Inject constructor() : TradingAgent {
             AgentName.SMART_MONEY to 1.4,
             AgentName.ICT to 1.3,
             AgentName.LIT to 1.3,
+            AgentName.LIQUIDITY_SWEEP to 1.3,
             AgentName.VOLUME to 1.0,
             AgentName.TREND to 1.2,
             AgentName.RISK to 0.0,      // risk doesn't vote directionally

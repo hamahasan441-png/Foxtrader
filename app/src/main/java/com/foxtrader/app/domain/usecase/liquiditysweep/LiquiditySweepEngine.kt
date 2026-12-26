@@ -9,6 +9,9 @@ import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquidityLevel
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquiditySweep
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquiditySweepAnalysis
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquiditySweepSignal
+import com.foxtrader.app.domain.usecase.liquiditysweep.model.PendingSweepSetup
+import com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepBias
+import com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepOutcome
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepState
 import com.foxtrader.app.domain.usecase.mtf.MultiTimeframeSeries
 import com.foxtrader.app.domain.usecase.signalintel.SignalSeriesIntegrity
@@ -81,8 +84,8 @@ class LiquiditySweepEngine @Inject constructor(
         val signals = ArrayList<LiquiditySweepSignal>()
         val sweeps = ArrayList<LiquiditySweep>()
         val seen = HashSet<String>()
-        var latestBias = biasEngine.biasAt(candles.lastIndex, higher, mid, config)
-        var state = SweepState.LEVELS_MARKED
+        val latestBias = biasEngine.biasAt(candles.lastIndex, higher, mid, config)
+        var pending: PendingSweepSetup? = null
 
         // Liquidity that has been collected is gone. A level keeps re-arming
         // forever otherwise, and one shelf would produce a fresh setup on every
@@ -116,15 +119,20 @@ class LiquiditySweepEngine @Inject constructor(
 
             val sweep = sweepDetector.deepest(swept.filter { it.level in active }) ?: continue
             sweeps += sweep
-            state = SweepState.RECLAIMED
 
             // Step 1 gates step 3: the bias as it stood when the sweep
             // confirmed, never as it stands now.
             val bias = biasEngine.biasAt(bar, higher, mid, config) ?: continue
             if (config.biasMode != BiasMode.NONE && bias.direction != sweep.direction) continue
 
-            val entry = entryEngine.findEntry(candles, sweep, config) ?: continue
-            state = SweepState.ENTRY_READY
+            val entry = entryEngine.findEntry(candles, sweep, config)
+            if (entry == null) {
+                // Not every missing entry is a failed setup: on the newest bars
+                // the window may simply not have closed yet. Bars run forward,
+                // so the latest such sweep is the one left standing.
+                entryEngine.pendingFor(candles, sweep, bias, config)?.let { pending = it }
+                continue
+            }
 
             val geometry = entryEngine.geometry(
                 direction = sweep.direction,
@@ -152,7 +160,6 @@ class LiquiditySweepEngine @Inject constructor(
                 reasons = buildReasons(bias, sweep, entry),
             )
             if (seen.add(signal.key)) signals += signal
-            if (bar == candles.lastIndex) latestBias = bias
         }
 
         val published = if (config.historicalSignals) {
@@ -162,14 +169,34 @@ class LiquiditySweepEngine @Inject constructor(
             signals.filter { it.entryIndex >= cutoff }
         }
 
+        // Outcomes are later facts about each signal, read from the bars after
+        // its entry. They never change the signal itself.
+        val results = signals.associate { it.key to LiquiditySweepOutcomes.resolve(it, candles) }
+        val last = candles.lastIndex
+        val newest = signals.maxByOrNull { it.entryIndex }
+        val fresh = newest?.takeIf { it.entryIndex == last }
+        val open = newest?.takeIf { results[it.key]?.outcome == SweepOutcome.OPEN }
+        val state = when {
+            fresh != null -> SweepState.ENTRY_READY
+            pending != null -> SweepState.WAIT_ENTRY
+            open != null -> SweepState.IN_TRADE
+            latestBias != null -> SweepState.BIAS_SET
+            else -> SweepState.LEVELS_MARKED
+        }
+
         return LiquiditySweepAnalysis(
             bias = latestBias,
             levels = levels,
-            activeLevels = levelEngine.untouched(available(candles.lastIndex), candles, candles.lastIndex),
+            activeLevels = levelEngine.untouched(available(last), candles, last),
             sweeps = sweeps,
             signals = published.sortedBy { it.entryIndex },
-            state = if (published.isEmpty()) state else SweepState.ENTRY_READY,
-            statusText = statusText(latestBias, published),
+            state = state,
+            statusText = statusText(latestBias, fresh, pending, open, last),
+            results = results,
+            record = LiquiditySweepOutcomes.record(results.values, signals),
+            pending = pending,
+            openSignal = open,
+            settledFromIndex = settledFromIndex(config),
         )
     }
 
@@ -216,10 +243,18 @@ class LiquiditySweepEngine @Inject constructor(
     fun minimumBars(config: LiquiditySweepConfig = LiquiditySweepConfig()): Int =
         config.warmupBars.coerceAtLeast(MIN_BARS)
 
+    /**
+     * Bars from the first loaded bar after which arrows no longer depend on how
+     * much older history is loaded: a level lives [LiquiditySweepConfig.maxLevelAgeBars]
+     * bars, and a swept shelf is remembered as long again.
+     */
+    fun settledFromIndex(config: LiquiditySweepConfig = LiquiditySweepConfig()): Int =
+        2 * config.maxLevelAgeBars
+
     // ------------------------------------------------------------------
 
     private fun buildReasons(
-        bias: com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepBias,
+        bias: SweepBias,
         sweep: LiquiditySweep,
         entry: LiquiditySweepEntryEngine.Entry,
     ): List<String> = buildList {
@@ -232,19 +267,40 @@ class LiquiditySweepEngine @Inject constructor(
         addAll(entry.reasons)
     }
 
+    /** What is happening on the last closed bar, in one sentence. Never the past. */
     private fun statusText(
-        bias: com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepBias?,
-        signals: List<LiquiditySweepSignal>,
-    ): String {
-        val latest = signals.lastOrNull()
-        return when {
-            latest != null ->
-                if (latest.direction == Direction.BULLISH) "BUY confirmed" else "SELL confirmed"
+        bias: SweepBias?,
+        fresh: LiquiditySweepSignal?,
+        pending: PendingSweepSetup?,
+        open: LiquiditySweepSignal?,
+        lastIndex: Int,
+    ): String = when {
+        fresh != null ->
+            "${side(fresh.direction)} confirmed on the last closed bar · entry ${format(fresh.entry)} · " +
+                "stop ${format(fresh.stop)} · target ${format(fresh.target)}"
 
-            bias == null -> "Waiting for higher-timeframe bias"
-            else -> "${bias.reason} — hunting a sweep"
+        pending != null -> {
+            val wait = when (pending.entryMode) {
+                EntryMode.CHOCH_RETEST -> "a change of character, then a retest"
+                else -> pending.retestTrigger?.let { "a retest of ${format(it)}" } ?: "a retest"
+            }
+            "${side(pending.direction)} setup: ${describe(pending.sweep)} · waiting for $wait · " +
+                "${pending.expiresAtIndex - lastIndex} bars left · void at ${format(pending.invalidation)}"
         }
+
+        open != null ->
+            "${side(open.direction)} open for ${lastIndex - open.entryIndex} bars · entry ${format(open.entry)} · " +
+                "stop ${format(open.stop)} · target ${format(open.target)}"
+
+        bias == null -> "Waiting for higher-timeframe bias"
+        else -> "${bias.reason} — hunting a sweep"
     }
+
+    private fun side(direction: Direction) = if (direction == Direction.BULLISH) "BUY" else "SELL"
+
+    private fun describe(sweep: LiquiditySweep): String =
+        "${if (sweep.level.aboveMarket) "buy-side" else "sell-side"} ${sweep.level.source.name} " +
+            "${format(sweep.level.price)} (${sweep.level.timeframe.label}) swept and reclaimed"
 
     private fun format(value: Double) = String.format(java.util.Locale.US, "%.5f", value)
 

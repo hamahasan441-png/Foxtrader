@@ -640,6 +640,18 @@ fun ChartScreen(
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                             }
+                            val liquiditySweepPanel = state.liquiditySweepPanel
+                            if (
+                                state.indicators.liquiditySweep &&
+                                state.indicators.settings.liquiditySweep.showPanel &&
+                                liquiditySweepPanel != null
+                            ) {
+                                com.foxtrader.app.feature.chart.presentation.components.LiquiditySweepChartPanel(
+                                    state = liquiditySweepPanel,
+                                    onRemove = { viewModel.updateIndicators { it.copy(liquiditySweep = false) } },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
                             if (state.indicators.snrOmega) {
                                 SnrOmegaChartPanel(
                                     frame = snrFrame,

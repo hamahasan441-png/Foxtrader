@@ -4,6 +4,8 @@ import com.foxtrader.app.domain.model.Candle
 import com.foxtrader.app.domain.model.Direction
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquidityLevel
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquiditySweep
+import com.foxtrader.app.domain.usecase.liquiditysweep.model.PendingSweepSetup
+import com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepBias
 import com.foxtrader.app.domain.usecase.liquiditysweep.model.SweepEntryType
 import kotlin.math.abs
 
@@ -111,7 +113,50 @@ class LiquiditySweepEntryEngine {
         return Geometry(entry = entry, stop = stop, target = target)
     }
 
+    /**
+     * What [sweep] still is on the last bar of [candles] when [findEntry] found
+     * no entry: a setup that may yet enter, or null when it is over.
+     *
+     * It is over once the entry window has no bar left, once price has traded
+     * at the stop, or straight away in [EntryMode.RECLAIM], which enters on the
+     * reclaim or not at all.
+     */
+    fun pendingFor(
+        candles: List<Candle>,
+        sweep: LiquiditySweep,
+        bias: SweepBias,
+        config: LiquiditySweepConfig,
+    ): PendingSweepSetup? {
+        if (config.entryMode == EntryMode.RECLAIM) return null
+        if (sweep.reclaimIndex !in candles.indices) return null
+        // [findEntry] searches up to this bar, so a window that ends on the last
+        // bar has already had its final chance.
+        val expires = sweep.reclaimIndex + config.entryWindowBars - 1
+        if (expires <= candles.lastIndex) return null
+        val stopped = ((sweep.reclaimIndex + 1)..candles.lastIndex).any { invalidates(candles[it], sweep, config) }
+        if (stopped) return null
+        return PendingSweepSetup(
+            sweep = sweep,
+            bias = bias,
+            entryMode = config.entryMode,
+            expiresAtIndex = expires,
+            invalidation = stopFor(sweep, config),
+            retestTrigger = retestTrigger(sweep, config),
+        )
+    }
+
     // ------------------------------------------------------------------
+
+    /** The price a retest must reach, or null when the sweep leg has no length. */
+    private fun retestTrigger(sweep: LiquiditySweep, config: LiquiditySweepConfig): Double? {
+        val level = sweep.level.price
+        val leg = abs(sweep.reclaimClose - level)
+        if (leg <= 0.0) return null
+        val depth = leg * config.retestDepthFraction
+        // Bullish: liquidity below was swept, so the retest dips back toward the
+        // level from above.
+        return if (sweep.direction == Direction.BULLISH) level + depth else level - depth
+    }
 
     /** Just beyond the extreme the sweep reached. */
     private fun stopFor(sweep: LiquiditySweep, config: LiquiditySweepConfig): Double {
@@ -145,13 +190,8 @@ class LiquiditySweepEntryEngine {
     ): Int? {
         val bullish = sweep.direction == Direction.BULLISH
         val level = sweep.level.price
-        val leg = abs(sweep.reclaimClose - level)
-        if (leg <= 0.0) return null
-        val depth = leg * config.retestDepthFraction
-
-        // Bullish: liquidity below was swept, so the retest dips back toward the
-        // level from above and must close back above it.
-        val trigger = if (bullish) level + depth else level - depth
+        // The pullback must reach the trigger and still close beyond the level.
+        val trigger = retestTrigger(sweep, config) ?: return null
 
         for (i in (from + 1)..to) {
             val candle = candles[i]

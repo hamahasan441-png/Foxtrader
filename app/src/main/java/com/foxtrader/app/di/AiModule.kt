@@ -2,6 +2,7 @@ package com.foxtrader.app.di
 
 import com.foxtrader.app.domain.usecase.ai.AgentOrchestrator
 import com.foxtrader.app.domain.usecase.ai.agents.IctAgent
+import com.foxtrader.app.domain.usecase.ai.agents.LiquiditySweepAgent
 import com.foxtrader.app.domain.usecase.ai.agents.LitAgent
 import com.foxtrader.app.domain.usecase.ai.agents.MarketStructureAgent
 import com.foxtrader.app.domain.usecase.ai.agents.NewsAgent
@@ -14,6 +15,8 @@ import com.foxtrader.app.domain.usecase.ai.agents.TrendAgent
 import com.foxtrader.app.domain.usecase.ai.agents.VolumeAgent
 import com.foxtrader.app.domain.usecase.ai.provider.AiProviderClient
 import com.foxtrader.app.domain.usecase.ai.provider.NoOpAiProviderClient
+import com.foxtrader.app.domain.usecase.liquiditysweep.LiquiditySweepEngine
+import com.foxtrader.app.domain.usecase.preferences.AppPreferences
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -24,8 +27,9 @@ import javax.inject.Singleton
 /**
  * Assembles the multi-agent AI reasoning layer.
  *
- * Provides a singleton [AgentOrchestrator] with ALL 11 reasoning agents
- * pre-registered. The [com.foxtrader.app.domain.usecase.ai.MasterDecisionEngine]
+ * Provides a singleton [AgentOrchestrator] with ALL 12 reasoning agents
+ * pre-registered. The Liquidity Sweep agent reads the settings the chart's
+ * Liquidity Sweep study runs with, so Master AI sees the same indicator. The [com.foxtrader.app.domain.usecase.ai.MasterDecisionEngine]
  * has an `@Inject` constructor and is provided automatically.
  *
  * Also binds [AiProviderClient] to [NoOpAiProviderClient] as the default
@@ -57,6 +61,8 @@ abstract class AiModule {
             psychologyAgent: PsychologyAgent,
             newsAgent: NewsAgent,
             strategyAgent: StrategyAgent,
+            liquiditySweepEngine: LiquiditySweepEngine,
+            appPreferences: AppPreferences,
         ): AgentOrchestrator = AgentOrchestrator().apply {
             registerAgent(marketStructureAgent)
             registerAgent(trendAgent)
@@ -65,6 +71,12 @@ abstract class AiModule {
             registerAgent(smartMoneyAgent)
             registerAgent(ictAgent)
             registerAgent(litAgent)
+            registerAgent(
+                LiquiditySweepAgent(
+                    engine = liquiditySweepEngine,
+                    config = { appPreferences.liquiditySweepConfig.value },
+                ),
+            )
             registerAgent(riskAgent)
             registerAgent(psychologyAgent)
             registerAgent(newsAgent)

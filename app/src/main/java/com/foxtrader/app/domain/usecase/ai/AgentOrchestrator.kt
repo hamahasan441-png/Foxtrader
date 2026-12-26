@@ -32,6 +32,7 @@ data class OrchestratorConfig(
             AgentName.NEWS to 0.8,
             AgentName.PSYCHOLOGY to 0.7,
             AgentName.STRATEGY to 1.5,
+            AgentName.LIQUIDITY_SWEEP to 1.3,
         )
     }
 }
@@ -171,7 +172,14 @@ class AgentOrchestrator(
         // Foundational agents run first; strategy-like agents run last.
         val PHASES: List<List<AgentName>> = listOf(
             listOf(AgentName.MARKET_STRUCTURE, AgentName.VOLUME, AgentName.ORDER_FLOW, AgentName.TREND, AgentName.NEWS),
-            listOf(AgentName.SMART_MONEY, AgentName.ICT, AgentName.LIT, AgentName.RISK, AgentName.PSYCHOLOGY),
+            listOf(
+                AgentName.SMART_MONEY,
+                AgentName.ICT,
+                AgentName.LIT,
+                AgentName.LIQUIDITY_SWEEP,
+                AgentName.RISK,
+                AgentName.PSYCHOLOGY,
+            ),
             listOf(AgentName.STRATEGY),
         )
     }

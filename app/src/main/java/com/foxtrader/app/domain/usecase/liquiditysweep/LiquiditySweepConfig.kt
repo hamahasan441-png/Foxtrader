@@ -24,8 +24,6 @@ data class LiquiditySweepConfig(
     val biasMode: BiasMode = BiasMode.HTF_STRUCTURE,
     val htfSwingLeft: Int = 2,
     val htfSwingRight: Int = 2,
-    /** Reject an entry taken against the higher-timeframe premium/discount side. */
-    val requireDiscountForLongs: Boolean = true,
 
     // --- Step 2: key liquidity levels ---
     val levelSources: Set<LevelSource> = setOf(

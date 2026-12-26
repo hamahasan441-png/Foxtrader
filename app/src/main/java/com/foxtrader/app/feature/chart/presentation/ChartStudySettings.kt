@@ -126,6 +126,10 @@ data class LiquiditySweepStudySettings(
     val liveWindowBars: Int = 200,
     /** Draw the marked liquidity levels on the price chart. */
     val showLevels: Boolean = false,
+    /** Send a notification when a signal confirms on the newest closed bar. */
+    val alerts: Boolean = true,
+    /** Show the status card: what is happening now and what the signals did. */
+    val showPanel: Boolean = true,
 ) {
     fun sanitized(): LiquiditySweepStudySettings = copy(
         riskReward = riskReward.coerceIn(0.5, 20.0),
