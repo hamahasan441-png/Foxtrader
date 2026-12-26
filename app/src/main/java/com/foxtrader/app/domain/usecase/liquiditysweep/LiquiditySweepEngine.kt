@@ -97,14 +97,15 @@ class LiquiditySweepEngine @Inject constructor(
         // tradeable. Both keep the answer local: remembering for good, or
         // remembering only what earlier decisions let through, would make old
         // arrows depend on how much history happens to be loaded.
-        val consumed = ArrayDeque<ConsumedShelf>()
+        val consumed = ConsumedShelves(config.maxLevelAgeBars)
         fun available(bar: Int): List<LiquidityLevel> {
-            while (consumed.isNotEmpty() && bar - consumed.first().bar > config.maxLevelAgeBars) consumed.removeFirst()
+            consumed.expire(bar)
             return levelEngine.activeAt(levels, bar, config).filterNot { level ->
-                val tolerance = kotlin.math.abs(level.price) * config.levelClusterFraction
-                consumed.any {
-                    it.aboveMarket == level.aboveMarket && kotlin.math.abs(it.price - level.price) <= tolerance
-                }
+                consumed.contains(
+                    aboveMarket = level.aboveMarket,
+                    price = level.price,
+                    tolerance = kotlin.math.abs(level.price) * config.levelClusterFraction,
+                )
             }
         }
 
@@ -115,7 +116,7 @@ class LiquiditySweepEngine @Inject constructor(
             val swept = sweepDetector.sweepsAt(candles, bar, levelEngine.aliveAt(levels, bar, config), config)
             if (swept.isEmpty()) continue
             val active = if (bar >= first) available(bar).toSet() else emptySet()
-            swept.forEach { consumed.addLast(ConsumedShelf(bar, it.level.aboveMarket, it.level.price)) }
+            swept.forEach { consumed.record(bar, it.level.aboveMarket, it.level.price) }
 
             val sweep = sweepDetector.deepest(swept.filter { it.level in active }) ?: continue
             sweeps += sweep
@@ -306,6 +307,42 @@ class LiquiditySweepEngine @Inject constructor(
 
     /** Liquidity a sweep has already collected, and when. */
     private data class ConsumedShelf(val bar: Int, val aboveMarket: Boolean, val price: Double)
+
+    /**
+     * Window of swept shelves, indexed by side and price.
+     *
+     * Whether a level was already collected is a range lookup on the price
+     * index (does any remembered shelf sit within the cluster tolerance?) rather
+     * than a linear scan over the whole window. The scan was quadratic in
+     * practice: a full 500-bar window holds hundreds of shelves, and a long
+     * series sweeps thousands of bars. Exact same answer, bounded cost.
+     */
+    private class ConsumedShelves(private val maxAgeBars: Int) {
+        private val shelves = ArrayDeque<ConsumedShelf>()
+        private val above = java.util.TreeMap<Double, Int>()
+        private val below = java.util.TreeMap<Double, Int>()
+
+        fun record(bar: Int, aboveMarket: Boolean, price: Double) {
+            shelves.addLast(ConsumedShelf(bar, aboveMarket, price))
+            val index = if (aboveMarket) above else below
+            index[price] = (index[price] ?: 0) + 1
+        }
+
+        fun expire(bar: Int) {
+            while (shelves.isNotEmpty() && bar - shelves.first().bar > maxAgeBars) {
+                val old = shelves.removeFirst()
+                val index = if (old.aboveMarket) above else below
+                val count = index[old.price] ?: continue
+                if (count <= 1) index.remove(old.price) else index[old.price] = count - 1
+            }
+        }
+
+        fun contains(aboveMarket: Boolean, price: Double, tolerance: Double): Boolean {
+            val index = if (aboveMarket) above else below
+            val nearest = index.ceilingEntry(price - tolerance) ?: return false
+            return nearest.key <= price + tolerance
+        }
+    }
 
     private companion object {
         /** Enough execution bars for two timeframes above to exist at all. */
