@@ -36,6 +36,9 @@ enum class AgentName {
     NEWS,
     PSYCHOLOGY,
     STRATEGY,
+
+    /** The canonical Liquidity Sweep indicator, as the chart runs it. */
+    LIQUIDITY_SWEEP,
 }
 
 /** Lifecycle status of an agent analysis. */

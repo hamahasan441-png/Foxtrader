@@ -586,6 +586,12 @@ ResetButton { updateSettings(onChange) { it.copy(rsiOrderFlow = RsiOrderFlowStud
                     ToggleRow("Show marked levels", settings.liquiditySweep.showLevels) { enabled ->
                         updateSettings(onChange) { it.copy(liquiditySweep = it.liquiditySweep.copy(showLevels = enabled)) }
                     }
+                    ToggleRow("Alert on new signal", settings.liquiditySweep.alerts) { enabled ->
+                        updateSettings(onChange) { it.copy(liquiditySweep = it.liquiditySweep.copy(alerts = enabled)) }
+                    }
+                    ToggleRow("Status card", settings.liquiditySweep.showPanel) { enabled ->
+                        updateSettings(onChange) { it.copy(liquiditySweep = it.liquiditySweep.copy(showPanel = enabled)) }
+                    }
                     Text(
                         text = "Bias from the two timeframes above this chart → mark key liquidity → " +
                             "wait for the sweep and reclaim → enter on the reaction → stop behind the swept extreme.",

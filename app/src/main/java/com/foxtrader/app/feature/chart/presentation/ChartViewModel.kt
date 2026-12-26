@@ -161,6 +161,7 @@ class ChartViewModel @Inject constructor(
     private val nascentEngine: NascentEngine,
     private val rsiReversalEngine: RsiReversalEngine,
     private val liquiditySweepEngine: LiquiditySweepEngine,
+    liquiditySweepSignalStore: com.foxtrader.app.data.liquiditysweep.LiquiditySweepSignalFileStore,
     private val virginWickEngine: VirginWickEngine,
     private val apexEngine: ApexEngine,
     private val compassEngine: CompassEngine,
@@ -189,6 +190,10 @@ class ChartViewModel @Inject constructor(
     // visible-range research shares the same execution model and config.
     private val historicalBacktestRunner = HistoricalBacktestRunner(backtestEngine)
     private val liveSignalArchive = LiveSignalArchive()
+
+    /** Liquidity Sweep arrows once shown, kept across frames and app restarts. */
+    private val liquiditySweepBook =
+        com.foxtrader.app.domain.usecase.liquiditysweep.LiquiditySweepSignalBook(liquiditySweepSignalStore)
     private val liveSignalPerformanceEvaluator = LiveSignalPerformanceEvaluator()
 
     /**
@@ -867,6 +872,12 @@ class ChartViewModel @Inject constructor(
         // Liquidity Sweep derives its higher timeframes from this same series
         // by resampling, so it needs no second fetch and the chart, replay and
         // backtester cannot disagree about what the higher timeframe said.
+        //
+        // Arrows come from the signal book, not straight from this frame: an
+        // arrow is taken only once its context is complete and then kept, so
+        // loading older history or the window moving on cannot move or erase it.
+        val liquiditySweepSettings = ind.settings.liquiditySweep.sanitized()
+        val liquiditySweepConfig = liquiditySweepSettings.toEngineConfig()
         val liquiditySweepAnalysis = if (
             ind.liquiditySweep &&
             barMode == ChartBarMode.TIME &&
@@ -878,13 +889,49 @@ class ChartViewModel @Inject constructor(
                         symbol = symbol,
                         timeframe = timeframe,
                         candles = signalCandles,
-                        config = ind.settings.liquiditySweep.toEngineConfig(),
+                        config = liquiditySweepConfig,
                     )
                 }
             }
         } else null
-        val liquiditySweepSignals: List<ChartSignal> = liquiditySweepAnalysis?.signals.orEmpty()
-            .map { it.toChartSignal(latestConfirmedIndex) }
+        val liquiditySweepBookUpdate = liquiditySweepAnalysis?.let { analysis ->
+            withContext(defaultDispatcher) {
+                containedOrNull {
+                    liquiditySweepBook.update(
+                        series = com.foxtrader.app.domain.usecase.liquiditysweep.LiquiditySweepSignalBook.seriesKey(
+                            provider = appPreferences.dataProvider.value.name,
+                            symbol = symbol,
+                            timeframe = timeframe,
+                            config = liquiditySweepConfig,
+                        ),
+                        analysis = analysis,
+                        candles = signalCandles,
+                        label = { it.chartLabel() },
+                    )
+                }
+            }
+        }
+        val liquiditySweepWindowStart = latestConfirmedIndex - liquiditySweepSettings.liveWindowBars + 1
+        val liquiditySweepSignals: List<ChartSignal> = liquiditySweepBookUpdate?.shown.orEmpty()
+            .filter { (_, index) -> liquiditySweepSettings.historicalSignals || index >= liquiditySweepWindowStart }
+            .map { (record, index) -> record.toChartSignal(symbol, timeframe, index, latestConfirmedIndex) }
+        if (liquiditySweepSettings.alerts) {
+            liquiditySweepBookUpdate?.added.orEmpty()
+                .filter { it.seenLive && isFreshBar(it.timestamp, timeframe, signalNow) }
+                .forEach { record ->
+                    alertDispatcher.dispatch(
+                        com.foxtrader.app.domain.model.FoxAlert(
+                            id = "liq_sweep_alert_${record.id}",
+                            title = "Liquidity Sweep ${if (record.direction == com.foxtrader.app.domain.model.Direction.BULLISH) "BUY" else "SELL"} · $symbol ${timeframe.label}",
+                            body = record.alertBody(),
+                            priority = com.foxtrader.app.domain.model.AlertPriority.HIGH,
+                            symbol = symbol,
+                            dispatchedTo = listOf(com.foxtrader.app.domain.model.AlertChannel.PUSH),
+                            timestamp = signalNow,
+                        ),
+                    )
+                }
+        }
 
         // Virgin Wick reads its context timeframe from this same series by
         // resampling, so it needs no second fetch either.
@@ -1153,6 +1200,7 @@ class ChartViewModel @Inject constructor(
             amdZones = amdAnalysisSignals.toPersistentList(),
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
             liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
+            liquiditySweepPanel = liquiditySweepAnalysis?.toPanelState(liquiditySweepSignals.size, signalCandles.size),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
             snrOmega = snrFrame,
         )
@@ -1449,7 +1497,12 @@ class ChartViewModel @Inject constructor(
             }
         } else null
         val liquiditySweepSignals: List<ChartSignal> = liquiditySweepAnalysis?.signals.orEmpty()
-            .map { it.toChartSignal(candles.lastIndex) }
+            .filter { it.entryIndex in candles.indices && it.sweep.sweepIndex in candles.indices }
+            .map { signal ->
+                com.foxtrader.app.domain.usecase.liquiditysweep.LiquiditySweepSignalBook
+                    .record(signal, candles, signal.chartLabel(), live = signal.entryIndex == candles.lastIndex)
+                    .toChartSignal(symbol, timeframe, signal.entryIndex, candles.lastIndex)
+            }
 
         val virginWickAnalysis = if (
             ind.virginWick && current.barMode == ChartBarMode.TIME && candles.isNotEmpty()
@@ -1665,6 +1718,7 @@ class ChartViewModel @Inject constructor(
             amdZones = amdAnalysisSignals.toPersistentList(),
             nascentKeyLevels = nascentAnalysis?.keyLevels.orEmpty().toPersistentList(),
             liquiditySweepLevels = liquiditySweepAnalysis?.activeLevels.orEmpty().toPersistentList(),
+            liquiditySweepPanel = liquiditySweepAnalysis?.toPanelState(liquiditySweepSignals.size, candles.size),
             rsiReversalSetups = rsiReversalAnalysis?.armedSetups.orEmpty().toPersistentList(),
             snrOmega = snrFrame,
         )
@@ -2900,33 +2954,15 @@ private fun com.foxtrader.app.domain.usecase.rsireversal.model.RsiReversalSignal
     variant = if (setup.recursiveDepth == 0) "DIRECT" else "RECURSIVE_${setup.recursiveDepth}",
 )
 
-private fun com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquiditySweepSignal.toChartSignal(
-    latestConfirmedIndex: Int,
-): ChartSignal = ChartSignal(
-    id = "liq_sweep_${symbol}_${timestamp}_${direction.name}_${sweep.sweepIndex}",
-    source = SignalSource.LIQUIDITY_SWEEP,
-    direction = direction,
-    entry = entry,
-    sl = stop,
-    tp = target,
-    barIndex = entryIndex,
-    timestamp = timestamp,
-    // The model is a structural rule, not a scored one: every confirmed setup
-    // satisfied the same conditions, so a spread of confidences here would be
-    // inventing a distinction the rules do not make.
-    confidence = 100.0,
-    isLive = entryIndex == latestConfirmedIndex,
-    label = "Liquidity Sweep ${sweep.level.timeframe.label} · RR ${"%.1f".format(riskReward)} · " +
-        reasons.take(2).joinToString(" · "),
-    eventKey = SignalIdentity.liquiditySweep(
-        symbol = symbol,
-        timeframe = executionTimeframe,
-        timestamp = timestamp,
-        direction = direction,
-        confirmationIndex = entryIndex,
-    ),
-    variant = "${entryType.name}/${sweep.level.source.name}",
-)
+/**
+ * Whether the bar that opened at [timestamp] closed within the last bar's time:
+ * an alert for a bar that closed while the app was away is news no longer.
+ */
+private fun isFreshBar(timestamp: Long, timeframe: Timeframe, now: Long): Boolean {
+    val duration = timeframe.minutes.toLong() * 60_000L
+    val close = timestamp + duration
+    return now - close in 0L..duration
+}
 
 private fun com.foxtrader.app.domain.usecase.virginwick.model.VirginWickSignal.toChartSignal(
     latestConfirmedIndex: Int,

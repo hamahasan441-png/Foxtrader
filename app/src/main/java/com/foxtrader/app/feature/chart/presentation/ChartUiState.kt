@@ -318,6 +318,8 @@ data class ChartUiState(
     val liquiditySweepLevels: ImmutableList<
         com.foxtrader.app.domain.usecase.liquiditysweep.model.LiquidityLevel,
         > = persistentListOf(),
+    /** Liquidity Sweep status card: what is happening now and what the signals did. */
+    val liquiditySweepPanel: LiquiditySweepPanelState? = null,
     val supportResistanceZones: ImmutableList<SupportResistanceDetector.SRZone> = persistentListOf(),
     /**
      * Armed RSI Orderflow Reversal setups, for the opt-in debug layer.

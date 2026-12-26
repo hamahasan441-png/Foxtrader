@@ -23,7 +23,7 @@
 | Chart engine (Compose-Canvas viewport, fling, anchored zoom, prepend paging, adaptive quality) | ✅ Wired | Production-grade; not OpenGL |
 | SMC/ICT detection (order blocks, FVG, liquidity, volume profile, breaker/IFVG/BPR) | ✅ Wired | Non-repainting; `SmcDetector` |
 | Market structure (BOS / CHOCH / MSS) | ✅ Wired | `AnalyzeMarketStructureUseCase` |
-| Multi-agent AI decisioning (11 agents + `MasterDecisionEngine` gating) | ✅ Wired | Deterministic rules; incl. `OrderFlowAgent` |
+| Multi-agent AI decisioning (12 agents + `MasterDecisionEngine` gating) | ✅ Wired | Deterministic rules; incl. `OrderFlowAgent` and `LiquiditySweepAgent` |
 | Risk engine (6 sizing + 4 stop methods, **asset-class-correct** contract sizes, pre-trade gates, auto-halt, Kelly) | ✅ Wired | `InstrumentTypeResolver` drives contract size |
 | Backtesting (bar-by-bar, no look-ahead; spread/commission/slippage; AI-gated) | ✅ Wired | `BacktestEngine` / `AiScoredBacktestEngine` |
 | Scanner · Portfolio · Alerts · Calculator | ✅ Wired | Real screens + tests |

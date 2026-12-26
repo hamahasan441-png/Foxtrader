@@ -70,20 +70,21 @@ object SignalIdentity {
         confirmationIndex = confirmationIndex,
     )
 
+    /**
+     * Built from times only: bar numbers shift when older history is loaded or
+     * the oldest bars leave the window, and a shifting key would show one
+     * setup twice.
+     */
     fun liquiditySweep(
         symbol: String,
         timeframe: Timeframe,
         timestamp: Long,
         direction: Direction,
-        confirmationIndex: Int,
-    ): String = methodology(
-        prefix = "liq_sweep",
-        symbol = symbol,
-        timeframe = timeframe,
-        timestamp = timestamp,
-        direction = direction,
-        confirmationIndex = confirmationIndex,
-    )
+        sweepTimestamp: Long,
+    ): String {
+        val normalizedSymbol = symbol.trim().uppercase().ifBlank { "UNKNOWN" }
+        return "liq_sweep_${normalizedSymbol}_${timeframe.name}_${timestamp}_${direction.name}_t$sweepTimestamp"
+    }
 
     fun virginWick(
         symbol: String,
