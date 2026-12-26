@@ -136,6 +136,52 @@ class SmcDetectorTest {
         assertTrue("Overlapping candles should produce no FVG", gaps.isEmpty())
     }
 
+    @Test
+    fun `FVG fill matches a naive forward scan on a long series`() {
+        // Pins the suffix-extreme fill calculation to the original per-gap
+        // forward scan: same fillPercent and same filled flag for every gap.
+        var seed = 12_345L
+        fun next(): Double {
+            seed = seed * 6_364_136_223_846_793_005L + 1_442_695_040_888_963_407L
+            return ((seed ushr 11).toDouble() / (1L shl 53).toDouble()) - 0.5
+        }
+        val candles = ArrayList<Candle>()
+        var price = 100.0
+        for (i in 0 until 400) {
+            val open = price
+            val close = open + next() * 2.0 + if (i % 17 == 0) 1.6 else 0.0
+            val high = maxOf(open, close) + kotlin.math.abs(next())
+            val low = minOf(open, close) - kotlin.math.abs(next())
+            candles += candle(open, high, low, close, timestamp = i * 60_000L)
+            price = close
+        }
+
+        val gaps = detector.detectFairValueGaps(candles)
+        assertTrue("fixture must contain gaps, had ${gaps.size}", gaps.size > 10)
+
+        fun naiveFill(startIndex: Int, low: Double, high: Double, type: FvgType): Double {
+            if (startIndex >= candles.size) return 0.0
+            val size = high - low
+            if (size <= 0.0) return 0.0
+            var deepest = 0.0
+            for (i in startIndex until candles.size) {
+                val c = candles[i]
+                val fill = when (type) {
+                    FvgType.BULLISH -> ((high - c.low) / size).coerceIn(0.0, 1.0)
+                    FvgType.BEARISH -> ((c.high - low) / size).coerceIn(0.0, 1.0)
+                }
+                deepest = maxOf(deepest, fill)
+            }
+            return deepest
+        }
+
+        for (gap in gaps) {
+            val expected = naiveFill(gap.index + 1, gap.lowPrice, gap.highPrice, gap.type)
+            assertEquals("fill mismatch at bar ${gap.index}", expected, gap.fillPercent, 0.0)
+            assertEquals("filled flag mismatch at bar ${gap.index}", expected >= 1.0, gap.filled)
+        }
+    }
+
     // ========================================================================
     // LIQUIDITY POOL TESTS
     // ========================================================================

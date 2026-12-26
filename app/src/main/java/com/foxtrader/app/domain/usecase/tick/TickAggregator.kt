@@ -53,19 +53,32 @@ class TickAggregator @Inject constructor() {
         for ((bucketStart, bucketTicks) in buckets) {
             // Order within the bucket by timestamp so open/close are correct.
             val ordered = bucketTicks.sortedBy { it.timestampMs }
-            val open = price(ordered.first())
-            val close = price(ordered.last())
+            // Only ticks with a finite price can define OHLC or contribute
+            // volume. The open and close are taken from those ticks, not from
+            // the raw first/last tick: a bad tick at either end used to drop a
+            // whole valid bucket (bad open) or leak a NaN close into the chart
+            // (bad close was never checked before the candle was emitted).
+            val priced = ArrayList<Pair<Tick, Double>>(ordered.size)
+            for (t in ordered) {
+                val px = price(t)
+                if (px.isFinite()) priced += t to px
+            }
+            if (priced.isEmpty()) continue
+            val open = priced.first().second
+            val close = priced.last().second
             var high = Double.NEGATIVE_INFINITY
             var low = Double.POSITIVE_INFINITY
             var volume = 0.0
-            for (t in ordered) {
-                val px = price(t)
-                if (!px.isFinite()) continue
+            for ((t, px) in priced) {
                 if (px > high) high = px
                 if (px < low) low = px
-                volume += t.bidVolume + t.askVolume
+                val tickVolume = t.bidVolume + t.askVolume
+                // Negative or non-finite tick volume is corrupt input; it must
+                // not subtract from (or poison) the bucket's total.
+                if (tickVolume.isFinite() && tickVolume > 0.0) volume += tickVolume
             }
-            if (!open.isFinite() || !high.isFinite() || !low.isFinite() || high < low) continue
+            if (!high.isFinite() || !low.isFinite() || high < low) continue
+            if (!volume.isFinite()) continue
             candles.add(
                 Candle(
                     timestamp = bucketStart,

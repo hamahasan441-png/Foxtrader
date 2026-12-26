@@ -104,12 +104,24 @@ class LiquidityLevelEngine {
         config: LiquiditySweepConfig,
     ): List<LiquidityLevel> {
         val kept = ArrayList<LiquidityLevel>(levels.size)
+        // Prices already kept, one ordered set per side. A kept price within the
+        // tolerance of the candidate is a duplicate; if any kept price is, the
+        // nearest one below or above the candidate is too. That turns the
+        // duplicate test from a scan over every kept level into two lookups,
+        // and gives the exact same result in the exact same order.
+        val keptAbove = java.util.TreeSet<Double>()
+        val keptBelow = java.util.TreeSet<Double>()
         for (level in levels) {
             val tolerance = abs(level.price) * config.levelClusterFraction
-            val duplicate = kept.any {
-                it.aboveMarket == level.aboveMarket && abs(it.price - level.price) <= tolerance
+            val prices = if (level.aboveMarket) keptAbove else keptBelow
+            val floor = prices.floor(level.price)
+            val ceiling = prices.ceiling(level.price)
+            val duplicate = (floor != null && abs(floor - level.price) <= tolerance) ||
+                (ceiling != null && abs(ceiling - level.price) <= tolerance)
+            if (!duplicate) {
+                kept += level
+                prices.add(level.price)
             }
-            if (!duplicate) kept += level
         }
         return kept
     }

@@ -93,6 +93,52 @@ class TickAggregatorTest {
     }
 
     @Test
+    fun `invalid priced ticks never leak NaN into OHLC and do not drop valid ticks`() {
+        val ticks = listOf(
+            Tick(timestampMs = 1_000L, bid = Double.NaN, ask = Double.NaN), // invalid first tick
+            Tick(timestampMs = 2_000L, bid = 10.0, ask = 12.0),             // mid 11 (true open)
+            Tick(timestampMs = 3_000L, bid = 14.0, ask = 16.0),             // mid 15 (high)
+            Tick(timestampMs = 4_000L, bid = 12.0, ask = 14.0),             // mid 13 (true close)
+            Tick(timestampMs = 5_000L, bid = Double.POSITIVE_INFINITY, ask = Double.POSITIVE_INFINITY),
+        )
+        val result = aggregator.aggregate(ticks, Timeframe.M1)
+
+        assertEquals(1, result.size)
+        val c = result.first()
+        assertEquals(11.0, c.open, 0.0001)
+        assertEquals(15.0, c.high, 0.0001)
+        assertEquals(11.0, c.low, 0.0001)
+        assertEquals(13.0, c.close, 0.0001)
+        assertTrue("close must always be finite", c.close.isFinite())
+    }
+
+    @Test
+    fun `bucket with only invalid ticks is skipped`() {
+        val ticks = listOf(
+            Tick(timestampMs = 1_000L, bid = Double.NaN, ask = Double.NaN),
+            Tick(timestampMs = 2_000L, bid = 10.0, ask = 12.0),
+        )
+        val result = aggregator.aggregate(ticks, Timeframe.M1)
+
+        assertEquals(1, result.size)
+        assertEquals(11.0, result.first().open, 0.0001)
+        assertEquals(11.0, result.first().close, 0.0001)
+    }
+
+    @Test
+    fun `negative or non-finite volume never corrupts the bucket total`() {
+        val ticks = listOf(
+            Tick(1_000L, 10.0, 12.0, bidVolume = 2.0, askVolume = 1.0),
+            Tick(2_000L, 10.0, 12.0, bidVolume = -5.0, askVolume = 0.0),
+            Tick(3_000L, 10.0, 12.0, bidVolume = Double.NaN, askVolume = 1.0),
+        )
+        val result = aggregator.aggregate(ticks, Timeframe.M1)
+
+        assertEquals(1, result.size)
+        assertEquals(3.0, result.first().volume, 0.0001)
+    }
+
+    @Test
     fun `output is sorted ascending by candle open time regardless of input order`() {
         // Ticks provided out of chronological order; buckets: 120000, 0, 60000.
         val ticks = listOf(

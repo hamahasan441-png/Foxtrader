@@ -184,14 +184,32 @@ class SmcDetector @Inject constructor() {
         if (candles.size < 3) return emptyList()
         val gaps = mutableListOf<FairValueGap>()
 
-        for (i in 2 until candles.size) {
+        // How deeply a gap has been filled by later bars depends only on the
+        // lowest low (bullish gap) or highest high (bearish gap) from the bar
+        // after the gap to the end of the series. Precomputing those suffix
+        // extremes makes every gap's fill an O(1) lookup. The previous code
+        // rescanned the rest of the series per gap, which is quadratic on a
+        // long chart with many gaps. Values are identical: the fill formula is
+        // monotonic in the extreme, so the deepest fill comes from the extreme.
+        val size = candles.size
+        val suffixMinLow = DoubleArray(size)
+        val suffixMaxHigh = DoubleArray(size)
+        suffixMinLow[size - 1] = candles[size - 1].low
+        suffixMaxHigh[size - 1] = candles[size - 1].high
+        for (i in size - 2 downTo 0) {
+            suffixMinLow[i] = minOf(suffixMinLow[i + 1], candles[i].low)
+            suffixMaxHigh[i] = maxOf(suffixMaxHigh[i + 1], candles[i].high)
+        }
+
+        for (i in 2 until size) {
             val c0 = candles[i - 2]
             val c2 = candles[i]
+            val start = i + 1
 
             if (c2.low > c0.high) {
                 val low = c0.high
                 val high = c2.low
-                val fill = calculateFvgFill(candles, i + 1, low, high, FvgType.BULLISH)
+                val fill = if (start >= size) 0.0 else bullishFvgFill(suffixMinLow[start], low, high)
                 gaps.add(
                     FairValueGap(
                         type = FvgType.BULLISH,
@@ -207,7 +225,7 @@ class SmcDetector @Inject constructor() {
             if (c2.high < c0.low) {
                 val low = c2.high
                 val high = c0.low
-                val fill = calculateFvgFill(candles, i + 1, low, high, FvgType.BEARISH)
+                val fill = if (start >= size) 0.0 else bearishFvgFill(suffixMaxHigh[start], low, high)
                 gaps.add(
                     FairValueGap(
                         type = FvgType.BEARISH,
@@ -223,27 +241,20 @@ class SmcDetector @Inject constructor() {
         return gaps
     }
 
-    private fun calculateFvgFill(
-        candles: List<Candle>,
-        startIndex: Int,
-        low: Double,
-        high: Double,
-        type: FvgType,
-    ): Double {
-        if (startIndex >= candles.size) return 0.0
-        val size = high - low
-        if (size <= 0) return 0.0
-        var deepest = 0.0
+    /** Deepest fill of a bullish gap given the lowest low printed after it. */
+    private fun bullishFvgFill(lowestLater: Double, low: Double, high: Double): Double {
+        val gapSize = high - low
+        if (gapSize <= 0.0) return 0.0
+        val fill = ((high - lowestLater) / gapSize).coerceIn(0.0, 1.0)
+        return if (fill.isFinite()) fill else 0.0
+    }
 
-        for (i in startIndex until candles.size) {
-            val c = candles[i]
-            val fill = when (type) {
-                FvgType.BULLISH -> ((high - c.low) / size).coerceIn(0.0, 1.0)
-                FvgType.BEARISH -> ((c.high - low) / size).coerceIn(0.0, 1.0)
-            }
-            deepest = max(deepest, fill)
-        }
-        return deepest
+    /** Deepest fill of a bearish gap given the highest high printed after it. */
+    private fun bearishFvgFill(highestLater: Double, low: Double, high: Double): Double {
+        val gapSize = high - low
+        if (gapSize <= 0.0) return 0.0
+        val fill = ((highestLater - low) / gapSize).coerceIn(0.0, 1.0)
+        return if (fill.isFinite()) fill else 0.0
     }
 
     // ========================================================================
