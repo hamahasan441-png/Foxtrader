@@ -31,13 +31,13 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private val ObvLine = Color(0xFF20C997)
-private val MfiLine = Color(0xFFAB47BC)
-private val MfiOverbought = Color(0xFFE53935)
-private val MfiOversold = Color(0xFF43A047)
+private val ObvLine = com.foxtrader.app.ui.theme.ChartPalette.Keltner
+private val MfiLine = com.foxtrader.app.ui.theme.ChartPalette.Vwap
+private val MfiOverbought = com.foxtrader.app.ui.theme.ChartPalette.Overbought
+private val MfiOversold = com.foxtrader.app.ui.theme.ChartPalette.Oversold
 private val MfiOverboughtGuide = MfiOverbought.copy(alpha = 0.5f)
 private val MfiOversoldGuide = MfiOversold.copy(alpha = 0.5f)
-private val GridLineColor = Color(0x33FFFFFF)
+private val GridLineColor = com.foxtrader.app.ui.theme.ChartPalette.ZeroLine
 private val LabelArgb = android.graphics.Color.parseColor("#99999F")
 
 /** OBV pane with visible-window finite filtering. */

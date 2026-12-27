@@ -10,14 +10,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import com.foxtrader.app.domain.model.Candle
 import com.foxtrader.app.feature.chart.presentation.ImmutableDoubleSeries
 import com.foxtrader.app.feature.chart.presentation.ImmutableIntSeries
 import com.foxtrader.app.feature.chart.presentation.components.ChartViewport
-import com.foxtrader.app.ui.theme.FoxAmber50
+import com.foxtrader.app.ui.theme.ChartPalette
 import com.foxtrader.app.ui.theme.FoxBearish
 import com.foxtrader.app.ui.theme.FoxBullish
-import com.foxtrader.app.ui.theme.FoxNeutral60
 import kotlin.math.max
 import kotlin.math.min
 
@@ -25,14 +25,14 @@ import kotlin.math.min
 // Renderers are deliberately tolerant of short/partially-defined series because
 // live candles can arrive one frame before their indicator arrays are refreshed.
 
-private val IchimokuTenkanColor = Color(0xFFFFC107)
-private val IchimokuKijunColor = Color(0xFF42A5F5)
-private val IchimokuChikouColor = Color(0xFFAB47BC)
-private val IchimokuBullishCloudColor = Color(0x2232CD32)
-private val IchimokuBearishCloudColor = Color(0x22FF5252)
-private val IchimokuSenkouAColor = Color(0xFF66BB6A)
-private val IchimokuSenkouBColor = Color(0xFFEF5350)
-internal val SessionVwapColor = Color(0xFF9C27B0)
+private val IchimokuTenkanColor = ChartPalette.IchimokuTenkan
+private val IchimokuKijunColor = ChartPalette.IchimokuKijun
+private val IchimokuChikouColor = ChartPalette.IchimokuChikou.copy(alpha = 0.8f)
+private val IchimokuBullishCloudColor = ChartPalette.IchimokuSpanA.copy(alpha = 0.12f)
+private val IchimokuBearishCloudColor = ChartPalette.IchimokuSpanB.copy(alpha = 0.12f)
+private val IchimokuSenkouAColor = ChartPalette.IchimokuSpanA.copy(alpha = 0.75f)
+private val IchimokuSenkouBColor = ChartPalette.IchimokuSpanB.copy(alpha = 0.75f)
+internal val SessionVwapColor = ChartPalette.Vwap
 private const val IchimokuPrimaryStroke = 1.2f
 private const val IchimokuChikouStroke = 0.8f
 
@@ -48,10 +48,10 @@ internal fun DrawScope.drawIndicatorLayer(
     val start = max(0, viewport.startIndex.toInt())
     val end = min(candles.size, (viewport.startIndex + viewport.visibleBars).toInt() + 1)
     if (emaShort != null) {
-        drawEmaLine(viewport, cw, ch, emaShort, start, min(end, emaShort.size), FoxAmber50.copy(alpha = 0.85f))
+        drawEmaLine(viewport, cw, ch, emaShort, start, min(end, emaShort.size), ChartPalette.EmaFast.copy(alpha = 0.9f))
     }
     if (emaLong != null) {
-        drawEmaLine(viewport, cw, ch, emaLong, start, min(end, emaLong.size), FoxNeutral60.copy(alpha = 0.7f))
+        drawEmaLine(viewport, cw, ch, emaLong, start, min(end, emaLong.size), ChartPalette.EmaSlow.copy(alpha = 0.85f))
     }
 }
 
@@ -61,8 +61,31 @@ private fun lodStride(start: Int, end: Int, cw: Float): Int {
     val points = end - start
     if (points <= 0) return 1
     val maxPoints = cw.toInt().coerceAtLeast(2)
-    return if (points <= maxPoints) 1 else points / maxPoints
+    return if (points <= maxPoints) 1 else (points + maxPoints - 1) / maxPoints
 }
+
+/**
+ * Next sampled index when a line is down-sampled.
+ *
+ * Samples sit on absolute multiples of [stride] (plus the first and last
+ * visible point). Sampling relative to the first visible bar meant every
+ * one-bar pan picked a different set of points, so zoomed-out indicator lines
+ * shimmered and changed shape while the chart was dragged.
+ */
+private fun nextSampleIndex(i: Int, stride: Int, end: Int): Int {
+    if (stride <= 1) return i + 1
+    val next = (i / stride + 1) * stride
+    return if (next >= end - 1 && i < end - 1) end - 1 else next
+}
+
+/**
+ * Indicator stroke in pixels for a width given at 1x.
+ *
+ * Widths were raw pixels, so on a 3x phone a "1.5" line was a jagged hairline.
+ * Scaling with density (softly, capped at 2x) keeps lines smooth and even.
+ */
+internal fun DrawScope.indicatorStrokePx(base: Float): Float =
+    base * (density * 0.65f).coerceIn(1f, 2f)
 
 /**
  * Core batched polyline. NaN, Infinity, zero and negative prices split the path
@@ -106,13 +129,13 @@ private fun DrawScope.strokeSeriesPath(
                 penDown = false
             }
         }
-        i += if (i + stride >= safeEnd && i < safeEnd - 1) safeEnd - 1 - i else stride
+        i = nextSampleIndex(i, stride, safeEnd)
     }
     if (hasSegment) {
         drawPath(
             path = path,
             color = color,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = indicatorStrokePx(strokeWidth), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 }
@@ -159,9 +182,9 @@ internal fun DrawScope.drawAnchoredVwap(
     upper: ImmutableDoubleSeries?,
     lower: ImmutableDoubleSeries?,
 ) {
-    val lineColor = Color(0xFF00BCD4)
-    val bandColor = Color(0x8000BCD4)
-    drawNaNSafeLineSeries(viewport, cw, ch, vwap, lineColor, 1.8f)
+    val lineColor = ChartPalette.AnchoredVwap
+    val bandColor = ChartPalette.AnchoredVwap.copy(alpha = 0.45f)
+    drawNaNSafeLineSeries(viewport, cw, ch, vwap, lineColor, 1.6f)
     if (upper != null) drawNaNSafeLineSeries(viewport, cw, ch, upper, bandColor, 1f)
     if (lower != null) drawNaNSafeLineSeries(viewport, cw, ch, lower, bandColor, 1f)
 }
@@ -174,10 +197,10 @@ internal fun DrawScope.drawBollinger(
     middle: ImmutableDoubleSeries,
     lower: ImmutableDoubleSeries,
 ) {
-    val bandColor = Color(0x663B8DF0)
-    val midColor = Color(0xAA3B8DF0)
-    drawLineSeries(viewport, cw, ch, upper, bandColor, 1.2f)
-    drawLineSeries(viewport, cw, ch, lower, bandColor, 1.2f)
+    val bandColor = ChartPalette.Bollinger.copy(alpha = 0.55f)
+    val midColor = ChartPalette.Bollinger.copy(alpha = 0.8f)
+    drawLineSeries(viewport, cw, ch, upper, bandColor, 1.1f)
+    drawLineSeries(viewport, cw, ch, lower, bandColor, 1.1f)
     drawLineSeries(viewport, cw, ch, middle, midColor, 1f)
 }
 
@@ -243,14 +266,14 @@ internal fun DrawScope.drawSuperTrend(
         previousIndex = i
     }
 
-    val stroke = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    if (hasBull) drawPath(bullPath, FoxBullish, style = stroke)
-    if (hasBear) drawPath(bearPath, FoxBearish, style = stroke)
+    val stroke = Stroke(width = indicatorStrokePx(1.8f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    if (hasBull) drawPath(bullPath, FoxBullish.copy(alpha = 0.9f), style = stroke)
+    if (hasBear) drawPath(bearPath, FoxBearish.copy(alpha = 0.9f), style = stroke)
 }
 
 private var sarPointScratch = FloatArray(512)
 private val sarPointPaint = android.graphics.Paint().apply {
-    color = android.graphics.Color.argb(0xCC, 0xD4, 0xA8, 0x4E)
+    color = ChartPalette.ParabolicSar.copy(alpha = 0.85f).toArgb()
     strokeWidth = 4f
     strokeCap = android.graphics.Paint.Cap.ROUND
     style = android.graphics.Paint.Style.STROKE
@@ -284,6 +307,7 @@ internal fun DrawScope.drawParabolicSar(
         pts[count++] = y
     }
     if (count > 0) {
+        sarPointPaint.strokeWidth = indicatorStrokePx(2.6f)
         drawContext.canvas.nativeCanvas.drawPoints(pts, 0, count, sarPointPaint)
     }
 }
@@ -331,24 +355,26 @@ internal fun DrawScope.drawIchimoku(
             }
 
             val path = if (runBullish) bullCloud else bearCloud
-            val firstX = viewport.xForIndex(runStart.toFloat(), cw)
+            // Bar centres (index + 0.5), the same x the Senkou lines use; the
+            // cloud used to be drawn half a bar to the right of its own edges.
+            val firstX = viewport.xForIndex(runStart + 0.5f, cw)
             val firstTop = viewport.yForPrice(max(senkouA[runStart], senkouB[runStart]), ch)
             if (!firstX.isFinite() || !firstTop.isFinite()) continue
             path.moveTo(firstX, firstTop)
             for (j in runStart..runEnd) {
                 path.lineTo(
-                    viewport.xForIndex((j + 1).toFloat(), cw),
+                    viewport.xForIndex(j + 0.5f, cw),
                     viewport.yForPrice(max(senkouA[j], senkouB[j]), ch),
                 )
             }
             for (j in runEnd downTo runStart) {
                 path.lineTo(
-                    viewport.xForIndex((j + 1).toFloat(), cw),
+                    viewport.xForIndex(j + 0.5f, cw),
                     viewport.yForPrice(min(senkouA[j], senkouB[j]), ch),
                 )
             }
             path.lineTo(
-                viewport.xForIndex(runStart.toFloat(), cw),
+                viewport.xForIndex(runStart + 0.5f, cw),
                 viewport.yForPrice(min(senkouA[runStart], senkouB[runStart]), ch),
             )
             path.close()
@@ -362,10 +388,10 @@ internal fun DrawScope.drawIchimoku(
     drawLineSeries(viewport, cw, ch, senkouB, IchimokuSenkouBColor, 1f)
 }
 
-private val KeltnerBandColor = Color(0x6620C997)
-private val KeltnerMidColor = Color(0xAA20C997)
-private val DonchianBandColor = Color(0x66FF9F43)
-private val DonchianMidColor = Color(0x88FF9F43)
+private val KeltnerBandColor = ChartPalette.Keltner.copy(alpha = 0.55f)
+private val KeltnerMidColor = ChartPalette.Keltner.copy(alpha = 0.8f)
+private val DonchianBandColor = ChartPalette.Donchian.copy(alpha = 0.55f)
+private val DonchianMidColor = ChartPalette.Donchian.copy(alpha = 0.7f)
 
 internal fun DrawScope.drawKeltnerChannel(
     viewport: ChartViewport,
@@ -400,21 +426,11 @@ internal fun DrawScope.drawPivotLevels(
     ch: Float,
     labelPaint: Paint,
 ) {
-    val pivotColor = Color(0xCCFFD166)
-    val resistanceColor = Color(0x99FF6B6B)
-    val supportColor = Color(0x9951CF66)
-
-    val rows = listOf(
-        Triple("R3", levels.r3, resistanceColor),
-        Triple("R2", levels.r2, resistanceColor),
-        Triple("R1", levels.r1, resistanceColor),
-        Triple("P", levels.pivot, pivotColor),
-        Triple("S1", levels.s1, supportColor),
-        Triple("S2", levels.s2, supportColor),
-        Triple("S3", levels.s3, supportColor),
-    )
-
-    for ((label, price, color) in rows) {
+    val prices = doubleArrayOf(levels.r3, levels.r2, levels.r1, levels.pivot, levels.s1, levels.s2, levels.s3)
+    for (row in prices.indices) {
+        val label = PivotLabels[row]
+        val price = prices[row]
+        val color = PivotColors[row]
         if (!price.isDrawableIndicatorPrice()) continue
         val y = viewport.yForPrice(price, ch)
         if (!y.isFinite() || y < 0f || y > ch) continue
@@ -424,10 +440,11 @@ internal fun DrawScope.drawPivotLevels(
             color = color,
             start = Offset(0f, y),
             end = Offset(cw, y),
-            strokeWidth = if (isPivot) 1.6f else 1f,
+            strokeWidth = indicatorStrokePx(if (isPivot) 1.3f else 0.9f),
             pathEffect = if (isPivot) null else PivotDash,
         )
-        drawContext.canvas.nativeCanvas.drawText(label, 6f, y - 4f, labelPaint)
+        labelPaint.color = color.copy(alpha = 1f).toArgb()
+        drawContext.canvas.nativeCanvas.drawText(label, 6f * density, y - 3f * density, labelPaint)
     }
 }
 
@@ -435,4 +452,14 @@ private fun Double.isDrawableIndicatorPrice(): Boolean = isFinite() && this > 0.
 private fun isValidCloudPoint(a: Double, b: Double): Boolean =
     a.isDrawableIndicatorPrice() && b.isDrawableIndicatorPrice()
 
-private val PivotDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+private val PivotDash = PathEffect.dashPathEffect(floatArrayOf(8f, 7f), 0f)
+private val PivotLabels = arrayOf("R3", "R2", "R1", "P", "S1", "S2", "S3")
+private val PivotColors = arrayOf(
+    ChartPalette.PivotResistance.copy(alpha = 0.55f),
+    ChartPalette.PivotResistance.copy(alpha = 0.65f),
+    ChartPalette.PivotResistance.copy(alpha = 0.75f),
+    ChartPalette.PivotCentral.copy(alpha = 0.85f),
+    ChartPalette.PivotSupport.copy(alpha = 0.75f),
+    ChartPalette.PivotSupport.copy(alpha = 0.65f),
+    ChartPalette.PivotSupport.copy(alpha = 0.55f),
+)

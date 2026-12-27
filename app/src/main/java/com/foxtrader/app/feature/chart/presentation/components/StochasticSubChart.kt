@@ -30,15 +30,15 @@ import com.foxtrader.app.ui.theme.FoxAmber50
 import com.foxtrader.app.ui.theme.FoxNeutral5
 import java.util.Locale
 
-private val StochOverbought = Color(0xFFE53935)
-private val StochOversold = Color(0xFF43A047)
-private val StochKLine = Color(0xFF42A5F5)
-private val StochDLine = Color(0xFFFF9F43)
-private val StochZoneFill = Color(0x1A42A5F5)
+private val StochOverbought = com.foxtrader.app.ui.theme.ChartPalette.Overbought
+private val StochOversold = com.foxtrader.app.ui.theme.ChartPalette.Oversold
+private val StochKLine = com.foxtrader.app.ui.theme.ChartPalette.StochK
+private val StochDLine = com.foxtrader.app.ui.theme.ChartPalette.StochD
+private val StochZoneFill = com.foxtrader.app.ui.theme.ChartPalette.StochK.copy(alpha = 0.07f)
 private val StochOverboughtGuide = StochOverbought.copy(alpha = 0.5f)
 private val StochOversoldGuide = StochOversold.copy(alpha = 0.5f)
-private val GridLineColor = Color(0x33FFFFFF)
-private val LabelArgb = android.graphics.Color.parseColor("#99999F")
+private val GridLineColor = com.foxtrader.app.ui.theme.ChartPalette.ZeroLine
+private val LabelArgb = android.graphics.Color.parseColor("#8F867B")
 
 @Composable
 fun StochasticSubChart(

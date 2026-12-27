@@ -32,10 +32,12 @@ val FoxAmber70 = Color(0xFFF6D08A)    // Light accent
 val FoxOnAccent = Color(0xFF1A1206)
 
 // --- Trading semantics (never used as the only state cue) ---
-val FoxBullish = Color(0xFF1DB87A)
-val FoxBullishText = Color(0xFF3DDB98)
-val FoxBearish = Color(0xFFE24B55)
-val FoxBearishText = Color(0xFFFF6E77)
+// Softened jade / coral: still clearly green vs red (and paired with labels),
+// but with less chroma so a dense candle field does not glare on the dark ink.
+val FoxBullish = Color(0xFF34B387)
+val FoxBullishText = Color(0xFF5ACFA3)
+val FoxBearish = Color(0xFFE05F68)
+val FoxBearishText = Color(0xFFF58A91)
 val FoxMarketNeutral = Color(0xFF8A8378)
 
 // --- System semantics ---

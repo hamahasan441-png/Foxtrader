@@ -36,8 +36,9 @@ import kotlin.math.min
 
 // Pre-resolved ARGB ints for native Paint colouring (parsing a colour string
 // inside the draw pass would allocate and cost a frame).
-private val BullishTextArgb = android.graphics.Color.parseColor("#4CAF50")
-private val BearishTextArgb = android.graphics.Color.parseColor("#EF5350")
+// Same soft jade / coral as the theme's directional text.
+private val BullishTextArgb = android.graphics.Color.parseColor("#5ACFA3")
+private val BearishTextArgb = android.graphics.Color.parseColor("#F58A91")
 private val CrosshairDash = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
 
 // `PERF` Reused across crosshair frames to build the OHLC readout without

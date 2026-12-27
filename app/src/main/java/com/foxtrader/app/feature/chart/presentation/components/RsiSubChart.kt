@@ -30,17 +30,18 @@ import androidx.compose.ui.unit.dp
 import com.foxtrader.app.feature.chart.presentation.ChartDimens
 import com.foxtrader.app.feature.chart.presentation.ImmutableDoubleSeries
 import com.foxtrader.app.feature.chart.presentation.RsiStudySettings
+import com.foxtrader.app.feature.chart.presentation.components.layers.indicatorStrokePx
 import com.foxtrader.app.ui.theme.FoxAmber50
 import com.foxtrader.app.ui.theme.FoxNeutral5
 import kotlin.math.max
 import kotlin.math.min
 
-private val RsiOverbought = Color(0xFFE53935)
-private val RsiOversold = Color(0xFF43A047)
-private val RsiLine = Color(0xFFFFC107)
-private val RsiZoneFill = Color(0x1AFFC107)
-private val GridLineColor = Color(0x33FFFFFF)
-private val LabelArgb = android.graphics.Color.parseColor("#99999F")
+private val RsiOverbought = com.foxtrader.app.ui.theme.ChartPalette.Overbought
+private val RsiOversold = com.foxtrader.app.ui.theme.ChartPalette.Oversold
+private val RsiLine = com.foxtrader.app.ui.theme.ChartPalette.RsiLine
+private val RsiZoneFill = com.foxtrader.app.ui.theme.ChartPalette.RsiLine.copy(alpha = 0.07f)
+private val GridLineColor = com.foxtrader.app.ui.theme.ChartPalette.ZeroLine
+private val LabelArgb = android.graphics.Color.parseColor("#8F867B")
 private val RsiOverboughtGuide = RsiOverbought.copy(alpha = 0.5f)
 private val RsiOversoldGuide = RsiOversold.copy(alpha = 0.5f)
 private val overboughtPath = Path()
@@ -187,7 +188,7 @@ fun RsiSubChart(
                     prevY = y
                 }
 
-                val stroke = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val stroke = Stroke(width = indicatorStrokePx(1.6f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 if (hasNeutral) drawPath(neutralPath, RsiLine, style = stroke)
                 if (hasOverbought) drawPath(overboughtPath, RsiOverbought, style = stroke)
                 if (hasOversold) drawPath(oversoldPath, RsiOversold, style = stroke)
