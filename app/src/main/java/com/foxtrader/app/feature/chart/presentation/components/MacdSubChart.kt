@@ -34,14 +34,14 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private val MacdLineColor = Color(0xFF2196F3)
-private val SignalLineColor = Color(0xFFFF9800)
-private val HistPositive = Color(0xFF00C873)
-private val HistNegative = Color(0xFFE8364F)
+private val MacdLineColor = com.foxtrader.app.ui.theme.ChartPalette.MacdLine
+private val SignalLineColor = com.foxtrader.app.ui.theme.ChartPalette.MacdSignal
+private val HistPositive = FoxBullish.copy(alpha = 0.85f)
+private val HistNegative = FoxBearish.copy(alpha = 0.85f)
 private val HistPositiveFaded = HistPositive.copy(alpha = 0.5f)
 private val HistNegativeFaded = HistNegative.copy(alpha = 0.5f)
-private val ZeroLineColor = Color(0x33FFFFFF)
-private val MacdLabelArgb = android.graphics.Color.parseColor("#99999F")
+private val ZeroLineColor = com.foxtrader.app.ui.theme.ChartPalette.ZeroLine
+private val MacdLabelArgb = android.graphics.Color.parseColor("#8F867B")
 private val histPosBright = Path()
 private val histPosFaded = Path()
 private val histNegBright = Path()

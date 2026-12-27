@@ -22,6 +22,7 @@ import com.foxtrader.app.domain.usecase.deepnumerology.ResonanceZone
 import com.foxtrader.app.domain.usecase.deepnumerology.SignalDirection
 import com.foxtrader.app.domain.usecase.deepnumerology.SignalOutcome
 import com.foxtrader.app.domain.usecase.deepnumerology.ZoneRole
+import com.foxtrader.app.feature.chart.presentation.chartOverlayLabelBaseline
 import com.foxtrader.app.feature.chart.presentation.components.ChartViewport
 import com.foxtrader.app.feature.highwin.presentation.HighWinFormat
 import java.util.Locale
@@ -149,6 +150,14 @@ private class DeepNumerologyDrawing(
 
     private fun y(price: Double): Float = viewport.yForPrice(price, ch)
 
+    /**
+     * Label baseline kept inside the chart. Stacked panes can shrink the chart
+     * below one label line; `coerceIn(10f * scale, ch - 2f * scale)` then had an
+     * inverted range and threw on the render thread. Here it degrades instead.
+     */
+    private fun labelY(requested: Float): Float =
+        chartOverlayLabelBaseline(requested, 10f * scale, ch, 2f * scale) ?: (10f * scale)
+
     private fun inChart(price: Double): Boolean = price in viewport.priceLow..viewport.priceHigh
 
     private fun roleColor(role: ZoneRole): Color = when (role) {
@@ -230,7 +239,7 @@ private class DeepNumerologyDrawing(
                 NumerologyDisplayMode.DEEP_X_RAY ->
                     "S ${fmt(zone.score)} = ${String.format(Locale.US, "%.2f+%.2f+%.2f+%.2f", zone.convergence, zone.reliability, zone.phaseAlignment, zone.stability)}"
             }
-            labels += OverlayLabel(text, cw - 4f * scale, (top - 3f * scale).coerceIn(10f * scale, ch - 2f * scale), color, PRIORITY_SIGNAL + 3, alignRight = true)
+            labels += OverlayLabel(text, cw - 4f * scale, (top - 3f * scale).let(::labelY), color, PRIORITY_SIGNAL + 3, alignRight = true)
         }
     }
 
@@ -248,7 +257,7 @@ private class DeepNumerologyDrawing(
             if (!yy.isFinite() || yy !in 0f..ch) return@forEach
             val x0 = xAt(anchor).coerceIn(0f, cw)
             drawLine(DnViolet.copy(alpha = 0.35f), Offset(x0, yy), Offset(cw, yy), 0.8f * scale, pathEffect = dots)
-            labels += OverlayLabel(text, cw - 4f * scale, (yy - 3f * scale).coerceIn(10f * scale, ch - 2f * scale), DnViolet, PRIORITY_SIGNAL + 2, alignRight = true)
+            labels += OverlayLabel(text, cw - 4f * scale, (yy - 3f * scale).let(::labelY), DnViolet, PRIORITY_SIGNAL + 2, alignRight = true)
         }
     }
 
@@ -335,15 +344,15 @@ private class DeepNumerologyDrawing(
                 labels += OverlayLabel(
                     "${s.direction.label} ${HighWinFormat.price(s.entry)} SL ${HighWinFormat.price(s.stop)} TP ${HighWinFormat.price(s.target)} · " +
                         "score ${fmt(s.zoneScore)} · ${s.engines.size} eng/${s.zoneScore.let { _ -> s.featureSnapshot["families"]?.toInt() ?: 0 }} fam · ${s.phaseAtCreation.label}",
-                    x0 + 6f * scale, (entryY + 13f * scale).coerceIn(10f * scale, ch - 2f * scale), entryColor, PRIORITY_OPEN_TRADE, tag = true,
+                    x0 + 6f * scale, (entryY + 13f * scale).let(::labelY), entryColor, PRIORITY_OPEN_TRADE, tag = true,
                 )
             } else {
                 labels += OverlayLabel(
                     "${s.direction.label} ${HighWinFormat.price(s.entry)} · SL ${HighWinFormat.price(s.stop)} · TP ${HighWinFormat.price(s.target)}",
-                    x0 + 6f * scale, (entryY + 13f * scale).coerceIn(10f * scale, ch - 2f * scale), entryColor, PRIORITY_OPEN_TRADE, tag = true,
+                    x0 + 6f * scale, (entryY + 13f * scale).let(::labelY), entryColor, PRIORITY_OPEN_TRADE, tag = true,
                 )
             }
-            labels += OverlayLabel("○ open", x0 + 7f * scale, (entryY - 8f * scale).coerceIn(10f * scale, ch - 2f * scale), DnFlat, PRIORITY_SIGNAL)
+            labels += OverlayLabel("○ open", x0 + 7f * scale, (entryY - 8f * scale).let(::labelY), DnFlat, PRIORITY_SIGNAL)
             return
         }
         if (resolved) drawOutcome(s, x1, outcomeLabel)
@@ -379,7 +388,7 @@ private class DeepNumerologyDrawing(
             drawCircle(color, 2.6f * scale, Offset(x, yy))
         }
         if (withLabel) {
-            labels += OverlayLabel(text, x + 7f * scale, (yy + 3f * scale).coerceIn(10f * scale, ch - 2f * scale), color, PRIORITY_OUTCOME, tag = true)
+            labels += OverlayLabel(text, x + 7f * scale, (yy + 3f * scale).let(::labelY), color, PRIORITY_OUTCOME, tag = true)
         }
     }
 
@@ -462,7 +471,7 @@ private class DeepNumerologyDrawing(
             f.resolved -> " ✗"
             else -> ""
         }
-        labels += OverlayLabel(head + tail, startX + 3f * scale, (top - 3f * scale).coerceIn(10f * scale, ch - 2f * scale), color, PRIORITY_SIGNAL + 1, tag = true)
+        labels += OverlayLabel(head + tail, startX + 3f * scale, (top - 3f * scale).let(::labelY), color, PRIORITY_SIGNAL + 1, tag = true)
     }
 
     private companion object {

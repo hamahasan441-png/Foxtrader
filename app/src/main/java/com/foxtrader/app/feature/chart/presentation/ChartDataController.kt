@@ -109,6 +109,7 @@ internal class ChartDataController(
                 )
             }
             .onEach { sourced ->
+                stitchPrependedHistory(currentObservedCandles.candles, sourced.candles)
                 currentObservedCandles = sourced
                 rebuildMergedVisibleCandles()
                 scheduleMarketProcessing(sourced.source, preferIncremental = true)
@@ -219,6 +220,45 @@ internal class ChartDataController(
             if (prependedHistorySnapshot.isNotEmpty()) add(prependedHistorySource)
         }
     )
+
+    /**
+     * Keep loaded history and the live Room window one gap-free, strictly
+     * ascending series.
+     *
+     * Room only emits the newest N bars. Once the user has scrolled back and
+     * older pages were prepended, every new live bar pushed the oldest observed
+     * bar out of that window, and it was in neither list: the chart silently
+     * lost a candle at the seam, and every index-based marker drawn after the
+     * seam was shifted by one. A gap-repair refresh can also move the window
+     * the other way, so the same bar sat in both lists and drew twice.
+     *
+     * Bars that leave the observed window are handed to the prepended history,
+     * and any prepended bar at or after the window's first bar is dropped.
+     */
+    private fun stitchPrependedHistory(previous: List<Candle>, next: List<Candle>) {
+        if (prependedHistory.isEmpty()) return
+        val nextFirst = next.firstOrNull()?.timestamp ?: return
+        var changed = false
+
+        while (prependedHistory.isNotEmpty() && prependedHistory.last().timestamp >= nextFirst) {
+            prependedHistory.removeAt(prependedHistory.lastIndex)
+            changed = true
+        }
+
+        val seamStart = prependedHistory.lastOrNull()?.timestamp ?: Long.MIN_VALUE
+        var lastAdded = seamStart
+        for (candle in previous) {
+            val ts = candle.timestamp
+            if (ts >= nextFirst) break
+            if (ts > lastAdded) {
+                prependedHistory.add(candle)
+                lastAdded = ts
+                changed = true
+            }
+        }
+
+        if (changed) prependedHistorySnapshot = prependedHistory.toList()
+    }
 
     fun rebuildMergedVisibleCandles() {
         val observed = currentObservedCandles.candles

@@ -49,7 +49,7 @@ internal fun DrawScope.drawPriceScale(
         color = FoxNeutral20,
         start = Offset(cw, 0f),
         end = Offset(cw, ch),
-        strokeWidth = 0.5f,
+        strokeWidth = 1f,
     )
 
     val priceLevelCount = viewport.priceGridLevelCount(6)
@@ -124,7 +124,7 @@ internal fun DrawScope.drawTimeAxis(
         color = FoxNeutral20,
         start = Offset(0f, ch),
         end = Offset(cw, ch),
-        strokeWidth = 0.5f,
+        strokeWidth = 1f,
     )
 
     val timeStep = viewport.niceTimeStep(6)

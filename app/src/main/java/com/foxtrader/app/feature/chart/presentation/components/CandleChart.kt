@@ -97,8 +97,9 @@ import com.foxtrader.app.feature.snromega.presentation.SnrOmegaView
 /** Extra reach above and below a thin zone, so a finger can hit it. */
 private const val SNR_TAP_SLACK_DP = 6
 
-private val AxisLabelArgb = android.graphics.Color.parseColor("#99999F")
-private val OhlcLabelArgb = android.graphics.Color.parseColor("#C4C9D4")
+// Warm axis text that matches the Ember Ink canvas (was a cool blue-grey).
+private val AxisLabelArgb = android.graphics.Color.parseColor("#8F867B")
+private val OhlcLabelArgb = android.graphics.Color.parseColor("#D4CDC3")
 private val LoadingHistoryArgb = android.graphics.Color.parseColor("#D4A84E")
 
 /**

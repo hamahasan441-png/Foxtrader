@@ -298,7 +298,7 @@ class MarketRepositoryImpl @Inject constructor(
                 dao.clearSynthetic(symbol, timeframe.label)
                 liveSeriesSanitized.add(key)
             }
-            dao.upsert(candle.toEntity(symbol, timeframe, CandleSource.LIVE))
+            dao.upsertLive(candle.toEntity(symbol, timeframe, CandleSource.LIVE))
         }
 
     override suspend fun getSourcedCandles(

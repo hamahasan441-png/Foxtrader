@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.foxtrader.app.data.local.entity.CandleEntity
+import com.foxtrader.app.data.local.mergeLiveCandle
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -53,6 +54,22 @@ interface CandleDao {
     /** Upsert a single candle (real-time forming bar). */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(candle: CandleEntity)
+
+    /** The stored row for one bar, if any. */
+    @Query(
+        "SELECT * FROM candles WHERE symbol = :symbol AND timeframe = :timeframe " +
+            "AND timestamp = :timestamp LIMIT 1"
+    )
+    suspend fun get(symbol: String, timeframe: String, timestamp: Long): CandleEntity?
+
+    /**
+     * Write a live forming-bar update without losing the bar's real open,
+     * high or low. See [mergeLiveCandle].
+     */
+    @Transaction
+    suspend fun upsertLive(candle: CandleEntity) {
+        upsert(mergeLiveCandle(get(candle.symbol, candle.timeframe, candle.timestamp), candle))
+    }
 
     @Query("DELETE FROM candles WHERE symbol = :symbol AND timeframe = :timeframe")
     suspend fun clear(symbol: String, timeframe: String)

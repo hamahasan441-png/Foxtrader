@@ -98,10 +98,10 @@ internal fun DrawScope.drawLivePriceLine(
     if (lastY.isFinite() && lastY in 0f..ch) {
         val color = if (last.isBullish) FoxBullish else FoxBearish
         drawLine(
-            color = color.copy(alpha = 0.6f),
+            color = color.copy(alpha = 0.55f),
             start = Offset(0f, lastY),
             end = Offset(cw, lastY),
-            strokeWidth = 1f,
+            strokeWidth = indicatorStrokePx(0.8f),
             pathEffect = LivePriceDash,
         )
     }

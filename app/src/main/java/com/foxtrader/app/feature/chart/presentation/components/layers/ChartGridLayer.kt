@@ -44,8 +44,10 @@ internal fun DrawScope.drawGridLayer(
     ch: Float,
     totalW: Float,
 ) {
-    // TradingView uses very subtle grid lines (~8% opacity)
-    val gridColor = Color(0x14FFFFFF)
+    // Soft warm grid (~6%) on whole pixels: 0.5px lines rendered as uneven
+    // hairlines on high-density screens.
+    val gridColor = com.foxtrader.app.ui.theme.ChartPalette.Grid
+    val gridStroke = 1f
 
     val priceLevelCount = viewport.priceGridLevelCount(6)
     for (levelIndex in 0 until priceLevelCount) {
@@ -54,9 +56,9 @@ internal fun DrawScope.drawGridLayer(
         if (y in 0f..ch) {
             drawLine(
                 color = gridColor,
-                start = Offset(0f, y),
-                end = Offset(totalW, y),
-                strokeWidth = 0.5f,
+                start = Offset(0f, kotlin.math.floor(y) + 0.5f),
+                end = Offset(totalW, kotlin.math.floor(y) + 0.5f),
+                strokeWidth = gridStroke,
             )
         }
     }
@@ -72,9 +74,9 @@ internal fun DrawScope.drawGridLayer(
             if (x in 0f..cw) {
                 drawLine(
                     color = gridColor,
-                    start = Offset(x, 0f),
-                    end = Offset(x, ch),
-                    strokeWidth = 0.5f,
+                    start = Offset(kotlin.math.floor(x) + 0.5f, 0f),
+                    end = Offset(kotlin.math.floor(x) + 0.5f, ch),
+                    strokeWidth = gridStroke,
                 )
             }
             i += timeStep

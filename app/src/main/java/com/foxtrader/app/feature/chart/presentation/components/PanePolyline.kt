@@ -7,7 +7,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import com.foxtrader.app.feature.chart.presentation.ImmutableDoubleSeries
+import com.foxtrader.app.feature.chart.presentation.components.layers.indicatorStrokePx
 import kotlin.math.max
 import kotlin.math.min
 
@@ -60,7 +62,9 @@ internal fun DrawScope.strokePaneSeries(
         }
 
         val x = (i + 0.5f - startIndex) / visibleBars * chartW
-        if (!x.isFinite() || x < -strokeWidth || x > chartW + strokeWidth) {
+        // Horizontal culling is left to the canvas clip: dropping the first,
+        // partly-scrolled bar here left a gap at the pane's left edge.
+        if (!x.isFinite()) {
             penDown = false
             continue
         }
@@ -81,10 +85,12 @@ internal fun DrawScope.strokePaneSeries(
     }
 
     if (hasSegment) {
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
+        clipRect(right = chartW) {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = indicatorStrokePx(strokeWidth), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
     }
 }

@@ -195,7 +195,8 @@ private fun OpenTrade(trade: SweepTrade, price: Double?) {
         drawLine(colors.border, Offset(0f, y), Offset(size.width, y), size.height / 2f)
         val end = middle + middle * live.coerceIn(-1.0, 1.0).toFloat()
         drawLine(if (live >= 0.0) colors.bullish else colors.bearish, Offset(middle, y), Offset(end, y), size.height / 2f)
-        drawCircle(colors.textPrimary, size.height / 2f, Offset(end.coerceIn(y, size.width - y), y))
+        // A very narrow panel made `coerceIn(y, width - y)` an inverted range.
+        drawCircle(colors.textPrimary, size.height / 2f, Offset(end.coerceIn(y, (size.width - y).coerceAtLeast(y)), y))
     }
 }
 
